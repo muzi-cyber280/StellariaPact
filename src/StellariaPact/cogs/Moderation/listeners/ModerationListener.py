@@ -6,7 +6,7 @@ from discord.ext import commands
 from StellariaPact.cogs.Moderation.ModerationLogic import ModerationLogic
 from StellariaPact.cogs.Moderation.thread_manager import ProposalThreadManager
 from StellariaPact.dto import ConfirmationSessionDto, ProposalDto
-from StellariaPact.share import DiscordUtils
+from StellariaPact.share import DiscordUtils, UnitOfWork
 from StellariaPact.share.enums import ObjectionResolutionType, ProposalStatus
 
 if TYPE_CHECKING:
@@ -85,6 +85,17 @@ class ModerationListener(commands.Cog):
 
             if target_status is None:
                 logger.warning(f"未知的确认上下文: {session.context}")
+                return
+
+            if session.context == "proposal_rediscuss" and payload.get("rediscuss_applied"):
+                async with UnitOfWork(self.bot.db_handler) as uow:
+                    proposal = await uow.proposal.get_proposal_by_id(session.target_id)
+                    if proposal and proposal.status == ProposalStatus.DISCUSSION:
+                        proposal_dto = ProposalDto.model_validate(proposal)
+                if proposal_dto and proposal_dto.discussion_thread_id:
+                    await self._update_thread_status_after_confirmation(
+                        proposal_dto.discussion_thread_id, proposal_dto.title, target_status
+                    )
                 return
 
             resolution_type = int(

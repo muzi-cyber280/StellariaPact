@@ -2,11 +2,13 @@ import logging
 
 import discord
 
+from StellariaPact.cogs.Moderation.ModerationLogic import ModerationLogic
 from StellariaPact.cogs.Moderation.qo import BuildConfirmationEmbedQo
 from StellariaPact.cogs.Moderation.views.ModerationEmbedBuilder import ModerationEmbedBuilder
 from StellariaPact.dto import ConfirmationSessionDto
 from StellariaPact.share import StellariaPactBot, UnitOfWork, safeDefer
 from StellariaPact.share.auth import RoleGuard
+from StellariaPact.share.enums import ConfirmationStatus
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,8 @@ class ConfirmationView(discord.ui.View):
         await safeDefer(interaction, ephemeral=True)
 
         updated_status: int = 0
+        affected_messages: list[int] = []
+        rediscuss_logic = None
 
         async with UnitOfWork(self.bot.db_handler) as uow:
             session = await uow.confirmation_session.get_confirmation_session_by_message_id(
@@ -61,6 +65,11 @@ class ConfirmationView(discord.ui.View):
             if not session:
                 return await self.bot.api_scheduler.submit(
                     interaction.followup.send("未找到相关的确认会话。", ephemeral=True), 1
+                )
+
+            if session.status != ConfirmationStatus.PENDING:
+                return await self.bot.api_scheduler.submit(
+                    interaction.followup.send("此确认流程已结束。", ephemeral=True), 1
                 )
 
             if interaction.user.id in session.confirmed_parties.values():
@@ -88,6 +97,12 @@ class ConfirmationView(discord.ui.View):
             updated_session = await uow.confirmation_session.add_confirmation(
                 session, role_to_confirm, interaction.user.id
             )
+            if (
+                updated_session.context == "proposal_rediscuss"
+                and updated_session.status == ConfirmationStatus.COMPLETED
+            ):
+                rediscuss_logic = ModerationLogic(self.bot)
+                affected_messages = await rediscuss_logic.finalize_rediscuss(uow, updated_session)
             updated_status = updated_session.status
 
             # 准备 Embed QO
@@ -121,16 +136,15 @@ class ConfirmationView(discord.ui.View):
         # --- 事务外执行API调用 ---
         updated_view = ConfirmationView(self.bot, hide_cancel=self.hide_cancel)
 
-        if updated_status == 1:  # 已完成
+        if updated_status != ConfirmationStatus.PENDING:
             updated_view._disable_all_buttons()
-            await self.bot.api_scheduler.submit(
-                interaction.edit_original_response(embed=embed, view=updated_view), 1
-            )
+        await self.bot.api_scheduler.submit(
+            interaction.edit_original_response(embed=embed, view=updated_view), 1
+        )
+        if updated_status == ConfirmationStatus.COMPLETED:
             self.bot.dispatch("confirmation_completed", dto)
-        else:
-            await self.bot.api_scheduler.submit(
-                interaction.edit_original_response(embed=embed, view=updated_view), 1
-            )
+            if rediscuss_logic:
+                await rediscuss_logic.refresh_objection_vote_panels(affected_messages)
 
     async def cancel_callback(self, interaction: discord.Interaction):
         if not isinstance(interaction.user, discord.Member) or not self.bot.user:

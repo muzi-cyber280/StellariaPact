@@ -4,13 +4,32 @@ from typing import Dict
 import discord
 
 from StellariaPact.cogs.Moderation.qo import BuildConfirmationEmbedQo
-from StellariaPact.share.enums import ConfirmationStatus
+from StellariaPact.share.enums import ConfirmationStatus, ObjectionResolutionType
 
 
 class ModerationEmbedBuilder:
     """
     构建议事管理相关操作的 Embed 消息。
     """
+
+    @staticmethod
+    def build_rediscuss_objection_embed(
+        objection: dict, description: str, resolution_type: int, reason: str | None
+    ) -> discord.Embed:
+        """展示当前异议及其重新讨论确认结果。"""
+        embed = discord.Embed(
+            title="重新讨论确认",
+            description=description,
+            color=discord.Color.orange(),
+        )
+        embed.add_field(name="异议", value=objection["choice_text"][:1024], inline=False)
+        resolution_label = (
+            "恶意违规" if resolution_type == ObjectionResolutionType.MALICIOUS else "正常流程"
+        )
+        embed.add_field(name="异议处理类型", value=resolution_label, inline=False)
+        if reason:
+            embed.add_field(name="原因", value=reason, inline=False)
+        return embed
 
     @staticmethod
     def build_confirmation_embed(
@@ -70,6 +89,8 @@ class ModerationEmbedBuilder:
 
         if qo.status == ConfirmationStatus.CANCELED.value and qo.canceler_id:
             embed.description = f"操作由 <@{qo.canceler_id}> 取消。"
+        if (qo.payload or {}).get("rediscuss_stale"):
+            embed.description = "提案状态或异议已变化，请重新发起命令。"
 
         confirmed_lines = []
         pending_lines = []

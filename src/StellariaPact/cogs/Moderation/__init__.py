@@ -8,6 +8,7 @@ from .listeners import ModerationListener, NotificationEventListener, VotingEven
 from .ModerationLogic import ModerationLogic
 from .tasks import ThreadReconciliation
 from .views import ConfirmationView
+from .views.RediscussObjectionButton import RediscussObjectionButton
 
 __all__ = [
     "Moderation",
@@ -28,6 +29,7 @@ async def setup(bot: StellariaPactBot):
     """
     # 为持久化视图注册
     bot.add_view(ConfirmationView(bot))
+    bot.add_dynamic_items(RediscussObjectionButton)
 
     cogs_to_load = [
         Moderation(bot),

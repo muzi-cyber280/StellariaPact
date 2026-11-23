@@ -166,7 +166,7 @@ class ProposalRulesLinkFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list((await session.exec(select(VoteSession))).all()), [])
             self.assertEqual(list((await session.exec(select(VoteOption))).all()), [])
 
-    async def test_current_creation_adds_link_and_unlock_does_not_create_vote(self):
+    async def test_current_creation_adds_link_and_unlock_requests_starter_vote(self):
         intake_id, content = await self.create_discussion()
         self.assertTrue(content.endswith(RULES_SUFFIX))
         self.assertIn("🔒", content)
@@ -177,6 +177,9 @@ class ProposalRulesLinkFlowTests(unittest.IsolatedAsyncioTestCase):
             await self.service.handle_intake_transition_confirmed(intake_id)
         self.assertEqual(self.thread.edit.await_args.kwargs, {"locked": False})
         self.assertEqual(self.forum.create_thread.await_count, 1)
+        panel_event = self.bot.dispatch.call_args_list[-2]
+        self.assertEqual(panel_event.args[0], "proposal_starter_vote_requested")
+        self.assertEqual(panel_event.args[1].discussion_thread_id, self.thread.id)
         args = self.bot.dispatch.call_args
         self.assertEqual(args.args, ("intake_founders_panel_requested",))
         self.assertEqual(args.kwargs["intake_id"], intake_id)
@@ -228,9 +231,12 @@ class ProposalRulesLinkFlowTests(unittest.IsolatedAsyncioTestCase):
             [call.args[0] for call in self.bot.dispatch.call_args_list],
         )
 
-    async def test_legacy_creation_adds_link_without_creating_vote(self):
+    async def test_legacy_creation_adds_link_and_requests_starter_vote(self):
         intake_id, content = await self.create_discussion(legacy=True)
         self.assertTrue(content.endswith(RULES_SUFFIX))
+        panel_event = self.bot.dispatch.call_args_list[-2]
+        self.assertEqual(panel_event.args[0], "proposal_starter_vote_requested")
+        self.assertEqual(panel_event.args[1].discussion_thread_id, self.thread.id)
         args = self.bot.dispatch.call_args
         self.assertEqual(args.args, ("intake_founders_panel_requested",))
         self.assertEqual(args.kwargs["intake_id"], intake_id)

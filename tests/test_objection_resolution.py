@@ -1,13 +1,14 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlmodel import SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from StellariaPact.cogs.Moderation.Cog import Moderation
 from StellariaPact.cogs.Moderation.ModerationLogic import ModerationLogic
 from StellariaPact.cogs.Moderation.qo import BuildConfirmationEmbedQo
 from StellariaPact.cogs.Moderation.views.MaliciousObjectionHistoryModal import (
@@ -199,6 +200,103 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
             {"resolution_type": int(ObjectionResolutionType.MALICIOUS)},
         )
         self.assertEqual(result.session_dto.reason, "恶意违规")  # type: ignore[union-attr]
+
+    async def test_majority_objections_require_each_authors_consent(self) -> None:
+        proposal_id, vote_session_id, option_ids = await self._seed_proposal(objection_count=3)
+        async with AsyncSession(self.engine) as session:
+            # 前两条异议赞成票占多数，第三条保持平票。
+            for user_id, index in [(31, 1), (32, 1), (31, 2)]:
+                session.add(UserVote(
+                    session_id=vote_session_id, user_id=user_id,
+                    option_type=1, choice_index=index, choice=1,
+                ))
+            await session.commit()
+
+        logic = ModerationLogic(self.bot)
+        result = await logic.handle_rediscuss_proposal(100, 1, 40, {101})
+        assert result is not None and result.session_dto.payload is not None
+        request_id = result.session_dto.id
+        first, second = map(str, option_ids[:2])
+        self.assertEqual(set(result.session_dto.payload["objection_consents"]), {first, second})
+
+        async def submit(awaitable, priority):
+            return await awaitable
+
+        self.bot.api_scheduler = SimpleNamespace(submit=submit)
+        cog = Moderation(self.bot)
+        cog.logic = logic
+        thread = Mock(spec=discord.Thread)
+        thread.send = AsyncMock(side_effect=[SimpleNamespace(id=200), SimpleNamespace(id=201)])
+        await cog._send_rediscuss_objection_panels(thread, result.session_dto)
+        self.assertEqual(thread.send.await_count, 2)
+        for call, option_key in zip(thread.send.await_args_list, [first, second], strict=True):
+            self.assertEqual(call.kwargs["content"], "<@20>")
+            self.assertEqual(
+                call.kwargs["allowed_mentions"].to_dict(), {"users": [20], "parse": []}
+            )
+            self.assertEqual(
+                [button.custom_id for button in call.kwargs["view"].children],
+                [
+                    f"rediscuss_objection:{request_id}:{option_key}:1",
+                    f"rediscuss_objection:{request_id}:{option_key}:0",
+                ],
+            )
+
+        with self.assertRaisesRegex(ValueError, "只有这条异议的发起人"):
+            await logic.answer_rediscuss_objection(
+                session_id=request_id, option_key=first, message_id=200, user_id=40, agreed=True
+            )
+        pending = await logic.answer_rediscuss_objection(
+            session_id=request_id, option_key=first, message_id=200, user_id=20, agreed=True
+        )
+        self.assertEqual(pending.status, ConfirmationStatus.PENDING)
+        completed = await logic.answer_rediscuss_objection(
+            session_id=request_id, option_key=second, message_id=201, user_id=20, agreed=True
+        )
+        self.assertEqual(completed.status, ConfirmationStatus.COMPLETED)
+        async with AsyncSession(self.engine) as session:
+            proposal = await session.get(Proposal, proposal_id)
+            self.assertEqual(proposal.status, ProposalStatus.DISCUSSION)
+            options = (await session.exec(select(VoteOption))).all()
+            self.assertTrue(
+                all(option.voting_status == VoteOptionStatus.CLOSED for option in options)
+            )
+
+    async def test_author_declines_and_objection_stays_open(self) -> None:
+        proposal_id, vote_session_id, option_ids = await self._seed_proposal(objection_count=1)
+        async with AsyncSession(self.engine) as session:
+            for user_id in [31, 32]:
+                session.add(UserVote(
+                    session_id=vote_session_id, user_id=user_id,
+                    option_type=1, choice_index=1, choice=1,
+                ))
+            await session.commit()
+
+        logic = ModerationLogic(self.bot)
+        result = await logic.handle_rediscuss_proposal(100, 1, 40, {101})
+        assert result is not None
+        request_id = result.session_dto.id
+        option_key = str(option_ids[0])
+        await logic.register_rediscuss_panels(request_id, {option_key: 200})
+        declined = await logic.answer_rediscuss_objection(
+            session_id=request_id, option_key=option_key, message_id=200, user_id=20, agreed=False
+        )
+        self.assertEqual(declined.status, ConfirmationStatus.CANCELED)
+        async with AsyncSession(self.engine) as session:
+            self.assertEqual(
+                (await session.get(Proposal, proposal_id)).status, ProposalStatus.UNDER_OBJECTION
+            )
+            self.assertEqual(
+                (await session.get(VoteOption, option_ids[0])).voting_status,
+                VoteOptionStatus.ACTIVE,
+            )
+
+        with self.assertRaisesRegex(ValueError, "已结束"):
+            await logic.answer_rediscuss_objection(
+                session_id=request_id, option_key=option_key, message_id=200,
+                user_id=20, agreed=True,
+            )
+        self.assertIsNotNone(await logic.handle_rediscuss_proposal(100, 1, 40, {101}))
 
     async def test_normal_multi_remove_rejects_entire_selection_and_malicious_bypasses(
         self,

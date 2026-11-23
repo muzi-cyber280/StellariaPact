@@ -1,4 +1,5 @@
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -12,11 +13,13 @@ from StellariaPact.dto import (
     ObjectionSelectionDto,
     ProposalDto,
 )
-from StellariaPact.models import Announcement
+from StellariaPact.dto.vote_session import OptionResult
+from StellariaPact.models import Announcement, Proposal
+from StellariaPact.models.ConfirmationSession import ConfirmationSession
 from StellariaPact.qo.confirmation_session import CreateConfirmationSessionQo
 from StellariaPact.repository.VoteSessionRepository import VoteSessionRepository
 from StellariaPact.share import DiscordUtils, StellariaPactBot, UnitOfWork
-from StellariaPact.share.enums import ObjectionResolutionType, ProposalStatus
+from StellariaPact.share.enums import ConfirmationStatus, ObjectionResolutionType, ProposalStatus
 
 logger = logging.getLogger(__name__)
 
@@ -118,19 +121,31 @@ class ModerationLogic:
         """处理"重新讨论"命令的业务流程。"""
         resolution_type = ObjectionResolutionType(resolution_type)
 
-        # 获取基础状态信息（短事务）
         async with UnitOfWork(self.bot.db_handler) as uow:
             proposal = await uow.proposal.get_proposal_by_thread_id(channel_id)
             if not proposal:
                 raise ValueError("未找到关连的提案。")
             current_status = ProposalStatus(proposal.status)
+            majority_objections = await self._get_majority_objections(
+                uow, channel_id, check_minimum_age=(
+                    current_status == ProposalStatus.UNDER_OBJECTION
+                    and resolution_type == ObjectionResolutionType.NORMAL
+                ),
+            )
 
-        # 若当前为“异议中”，先执行阻断校验
-        if (
-            current_status == ProposalStatus.UNDER_OBJECTION
-            and resolution_type == ObjectionResolutionType.NORMAL
-        ):
-            await self._verify_objection_blockers(channel_id)
+        payload: dict = {"resolution_type": int(resolution_type)}
+        if majority_objections:
+            if any(not option.creator_id for option in majority_objections):
+                raise ValueError("有赞成票居多的异议缺少发起人记录，无法发起重新讨论确认。")
+            payload.update(
+                proposal_status=int(current_status),
+                objection_consents={
+                    str(option.option_id): option.model_dump(
+                        include={"creator_id", "choice_text"}
+                    )
+                    for option in majority_objections
+                },
+            )
 
         # 发起通用确认流程
         all_statuses = [
@@ -147,64 +162,55 @@ class ModerationLogic:
             guild_id=guild_id,
             user_id=user_id,
             user_role_ids=user_role_ids,
-            expected_status=all_statuses,
+            expected_status=[current_status] if majority_objections else all_statuses,
             context="proposal_rediscuss",
             error_message="提案当前状态异常，无法重新讨论。",
             integrity_error_message="操作失败：此提案的确认流程刚刚已被另一位管理员发起。",
             reason=description,
-            payload={"resolution_type": int(resolution_type)},
+            payload=payload,
         )
 
-    async def _verify_objection_blockers(
-        self, thread_id: int, option_ids: set[int] | None = None
-    ) -> None:
-        """校验是否存在阻碍提案恢复讨论的异议。"""
-        async with UnitOfWork(self.bot.db_handler) as uow:
-            # 获取该讨论区下的所有投票会话，筛选出其中的异议会话和选项，并统计投票结果
-            sessions = await uow.vote_session.get_all_sessions_in_thread_with_details(thread_id)
-            if not sessions:
-                return
+    async def _get_majority_objections(
+        self,
+        uow: UnitOfWork,
+        thread_id: int,
+        *,
+        check_minimum_age: bool,
+        option_ids: set[int] | None = None,
+    ) -> list[OptionResult]:
+        """统计进行中的异议，返回赞成票严格多于反对票的选项。"""
+        sessions = await uow.vote_session.get_all_sessions_in_thread_with_details(thread_id)
+        session_ids = [session.id for session in sessions if session.id is not None]
+        options = await uow.vote_option.get_active_options_by_session_ids(session_ids, 1)
+        votes = Counter(
+            (session.id, vote.choice_index, vote.choice)
+            for session in sessions
+            for vote in session.userVotes
+            if vote.option_type == 1
+        )
+        now = datetime.now(timezone.utc)
+        majority_objections = []
+        for option in options:
+            if option_ids is not None and option.id not in option_ids:
+                continue
+            if check_minimum_age and now - option.created_at < timedelta(hours=1):
+                raise ValueError(f"无法操作：异议「{option.choice_text}」发布未满 1 小时。")
 
-            session_ids = [s.id for s in sessions if s.id is not None]
-            objection_options = await uow.vote_option.get_active_options_by_session_ids(
-                session_ids, 1
-            )
-            if not objection_options:
-                return
-
-            session_map = {s.id: s for s in sessions if s.id is not None}
-            now = datetime.now(timezone.utc)
-
-            for option in objection_options:
-                if option_ids is not None and option.id not in option_ids:
-                    continue
-                session = session_map.get(option.session_id)
-                if not session:
-                    continue
-
-                created_at = option.created_at
-                if now - created_at < timedelta(hours=1):
-                    raise ValueError(f"无法操作：异议「{option.choice_text}」发布未满 1 小时。")
-
-                approve_votes = sum(
-                    1
-                    for vote in session.userVotes
-                    if vote.option_type == 1
-                    and vote.choice_index == option.choice_index
-                    and vote.choice == 1
-                )
-                reject_votes = sum(
-                    1
-                    for vote in session.userVotes
-                    if vote.option_type == 1
-                    and vote.choice_index == option.choice_index
-                    and vote.choice == 0
-                )
-                if approve_votes > reject_votes:
-                    raise ValueError(
-                        f"无法操作：异议「{option.choice_text}」目前赞成票居多"
-                        f" ({approve_votes} vs {reject_votes})。"
+            approve_votes = votes[option.session_id, option.choice_index, 1]
+            reject_votes = votes[option.session_id, option.choice_index, 0]
+            if approve_votes > reject_votes:
+                majority_objections.append(
+                    OptionResult(
+                        option_id=option.id,
+                        creator_id=option.creator_id,
+                        choice_index=option.choice_index,
+                        choice_text=option.choice_text,
+                        approve_votes=approve_votes,
+                        reject_votes=reject_votes,
+                        total_votes=approve_votes + reject_votes,
                     )
+                )
+        return majority_objections
 
     async def get_latest_active_objections(
         self, thread_id: int
@@ -268,7 +274,16 @@ class ModerationLogic:
             raise ValueError("部分所选异议已结束或不属于当前提案，请重新打开菜单选择。")
 
         if resolution_type == ObjectionResolutionType.NORMAL:
-            await self._verify_objection_blockers(channel_id, set(unique_option_ids))
+            async with UnitOfWork(self.bot.db_handler) as uow:
+                majority = await self._get_majority_objections(
+                    uow, channel_id, check_minimum_age=True, option_ids=set(unique_option_ids)
+                )
+            if majority:
+                option = majority[0]
+                raise ValueError(
+                    f"无法操作：异议「{option.choice_text}」目前赞成票居多"
+                    f" ({option.approve_votes} vs {option.reject_votes})。"
+                )
 
         return await self._initiate_proposal_confirmation(
             channel_id=channel_id,
@@ -304,7 +319,7 @@ class ModerationLogic:
         发起提案确认流程的通用私有方法。
         """
         session_dto: ConfirmationSessionDto | None = None
-        message_id_placeholder = 0
+        objection_consents = (payload or {}).get("objection_consents")
 
         try:
             async with UnitOfWork(self.bot.db_handler) as uow:
@@ -332,10 +347,13 @@ class ModerationLogic:
                 create_session_qo = CreateConfirmationSessionQo(
                     context=context,
                     target_id=proposal.id,
-                    message_id=message_id_placeholder,
-                    required_roles=["councilModerator", "executionAuditor"],
+                    message_id=None,
+                    required_roles=(
+                        list(objection_consents) if objection_consents else
+                        ["councilModerator", "executionAuditor"]
+                    ),
                     initiator_id=user_id,
-                    initiator_role_keys=initiator_role_keys,
+                    initiator_role_keys=[] if objection_consents else initiator_role_keys,
                     reason=reason,
                     payload=payload,
                 )
@@ -346,9 +364,10 @@ class ModerationLogic:
 
                 roles_config = self.bot.config.get("roles", {})
                 role_display_names = {}
-                for role_key in session_dto.required_roles:
-                    role_id = roles_config.get(role_key)
-                    role_display_names[role_key] = str(role_id) if role_id else role_key
+                if not objection_consents:
+                    for role_key in session_dto.required_roles:
+                        role_id = roles_config.get(role_key)
+                        role_display_names[role_key] = str(role_id) if role_id else role_key
 
                 await uow.commit()
 
@@ -374,6 +393,102 @@ class ModerationLogic:
                 session_id, message_id
             )
             await uow.commit()
+
+    async def register_rediscuss_panels(
+        self, session_id: int, message_ids: dict[str, int] | None
+    ) -> None:
+        """全部确认面板发布后开放答复，发布失败时结束请求。"""
+        async with UnitOfWork(self.bot.db_handler) as uow:
+            session = await uow.confirmation_session.lock_pending_rediscuss_session(session_id)
+            if not session:
+                raise ValueError("此重新讨论请求已结束。")
+
+            if message_ids is None:
+                session.status = ConfirmationStatus.CANCELED
+                return
+
+            payload = session.payload or {}
+            if set(message_ids) != set(payload.get("objection_consents", {})):
+                raise ValueError("重新讨论确认面板未全部发布。")
+            session.payload = {**payload, "message_ids": message_ids}
+
+    async def answer_rediscuss_objection(
+        self,
+        *,
+        session_id: int,
+        option_key: str,
+        message_id: int,
+        user_id: int,
+        agreed: bool,
+    ) -> ConfirmationSessionDto:
+        """记录异议发起人的答复，并在最后一个发起人同意时恢复讨论。"""
+        affected_messages: list[int] = []
+        async with UnitOfWork(self.bot.db_handler) as uow:
+            session = await uow.confirmation_session.lock_pending_rediscuss_session(session_id)
+            if not session:
+                raise ValueError("此重新讨论请求已结束。")
+
+            payload = session.payload or {}
+            objection = payload.get("objection_consents", {}).get(option_key)
+            if not objection or objection["creator_id"] != user_id:
+                raise ValueError("只有这条异议的发起人可以答复。")
+            if payload.get("message_ids", {}).get(option_key) != message_id:
+                raise ValueError("确认面板正在发布，请稍后重试。")
+            if option_key in session.confirmed_parties:
+                raise ValueError("你已同意这条异议的重新讨论请求。")
+
+            if not agreed:
+                session.payload = {**payload, "declined_option": option_key}
+                await uow.confirmation_session.cancel_confirmation_session(session, user_id)
+            else:
+                await uow.confirmation_session.add_confirmation(session, option_key, user_id)
+                if session.status == ConfirmationStatus.COMPLETED:
+                    affected_messages = await self.finalize_rediscuss(uow, session)
+
+            result = ConfirmationSessionDto.model_validate(session)
+
+        await self.refresh_objection_vote_panels(affected_messages)
+        return result
+
+    async def finalize_rediscuss(
+        self, uow: UnitOfWork, session: ConfirmationSession
+    ) -> list[int]:
+        """在确认事务中复查异议，并同步结案和提案状态。"""
+        payload = session.payload or {}
+        proposal = await uow.proposal.get_proposal_by_id(session.target_id)
+        try:
+            if not proposal or proposal.status != payload.get("proposal_status", proposal.status):
+                raise ValueError("提案状态已变化。")
+
+            resolution_type = payload.get("resolution_type", ObjectionResolutionType.NORMAL)
+            majority = await self._get_majority_objections(
+                uow,
+                proposal.discussion_thread_id,
+                check_minimum_age=(
+                    proposal.status == ProposalStatus.UNDER_OBJECTION
+                    and resolution_type == ObjectionResolutionType.NORMAL
+                ),
+            )
+            author_consents = (
+                session.confirmed_parties if payload.get("objection_consents") else {}
+            )
+            if any(
+                not option.creator_id
+                or author_consents.get(str(option.option_id)) != option.creator_id
+                for option in majority
+            ):
+                raise ValueError("赞成票居多的异议需要发起人确认。")
+        except ValueError:
+            session.status = ConfirmationStatus.CANCELED
+            session.payload = {**payload, "rediscuss_stale": True}
+            return []
+
+        affected_messages = await self._close_proposal_objections(
+            uow, proposal, resolution_type, session.reason
+        )
+        proposal.status = ProposalStatus.DISCUSSION
+        session.payload = {**payload, "rediscuss_applied": True}
+        return affected_messages
 
     async def handle_announcement_finished(self, announcement: Announcement):
         """
@@ -613,31 +728,42 @@ class ModerationLogic:
             )
 
             if needs_objection_closure:
-                sessions = await uow.vote_session.get_all_sessions_in_thread_with_details(
-                    proposal.discussion_thread_id
+                session_message_ids_to_refresh = await self._close_proposal_objections(
+                    uow, proposal, resolution_type, resolution_description
                 )
-                session_ids = [s.id for s in sessions if s.id is not None]
-                closed_options = await uow.vote_option.close_active_options(
-                    session_ids,
-                    1,
-                    resolution_type=resolution_type,
-                    resolution_description=resolution_description,
-                )
-                affected_session_ids = {option.session_id for option in closed_options}
-
-                session_message_ids_to_refresh = [
-                    s.context_message_id
-                    for s in sessions
-                    if s.id in affected_session_ids and s.context_message_id is not None
-                ]
 
             proposal.status = new_status
             result = ProposalDto.model_validate(proposal)
             uow.session.add(proposal)
             await uow.commit()
 
-        await self._dispatch_vote_details_updates(session_message_ids_to_refresh)
+        await self.refresh_objection_vote_panels(session_message_ids_to_refresh)
         return result
+
+    async def _close_proposal_objections(
+        self,
+        uow: UnitOfWork,
+        proposal: Proposal,
+        resolution_type: int,
+        resolution_description: str | None,
+    ) -> list[int]:
+        """结束当前提案的异议选项并返回需要刷新的投票消息。"""
+        sessions = await uow.vote_session.get_all_sessions_in_thread_with_details(
+            proposal.discussion_thread_id
+        )
+        session_ids = [session.id for session in sessions if session.id is not None]
+        closed_options = await uow.vote_option.close_active_options(
+            session_ids,
+            1,
+            resolution_type=resolution_type,
+            resolution_description=resolution_description,
+        )
+        affected_session_ids = {option.session_id for option in closed_options}
+        return [
+            session.context_message_id
+            for session in sessions
+            if session.id in affected_session_ids and session.context_message_id is not None
+        ]
 
     async def execute_objection_removal(
         self,
@@ -688,10 +814,10 @@ class ModerationLogic:
             result = ProposalDto.model_validate(proposal)
             await uow.commit()
 
-        await self._dispatch_vote_details_updates(session_message_ids_to_refresh)
+        await self.refresh_objection_vote_panels(session_message_ids_to_refresh)
         return result, restored_discussion
 
-    async def _dispatch_vote_details_updates(self, message_ids: list[int]) -> None:
+    async def refresh_objection_vote_panels(self, message_ids: list[int]) -> None:
         """刷新并派发指定投票面板的最新详情。"""
         for message_id in message_ids:
             try:

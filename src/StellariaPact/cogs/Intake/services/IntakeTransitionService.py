@@ -258,6 +258,9 @@ class IntakeTransitionService:
                 if proposal:
                     proposal_dto = ProposalDto.model_validate(proposal)
 
+            if proposal_dto:
+                self.bot.dispatch("proposal_starter_vote_requested", proposal_dto)
+
             # 更新公示消息状态为成功与解锁
             channels_config = self.bot.config.get("channels", {})
             if intake_dto.voting_message_id:
@@ -383,6 +386,8 @@ class IntakeTransitionService:
 
             proposal_dto = ProposalDto.model_validate(created_proposal)
             await uow.commit()
+
+        self.bot.dispatch("proposal_starter_vote_requested", proposal_dto)
 
         # 更新公示消息为成功状态
         voting_message_id = updated_intake_dto.voting_message_id

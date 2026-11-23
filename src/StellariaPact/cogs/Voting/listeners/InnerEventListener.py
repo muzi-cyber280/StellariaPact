@@ -536,7 +536,7 @@ class InnerEventListener(commands.Cog):
 
             # 准备要@的身份组
             content_to_send = ""
-            if result.notify_flag:
+            if result.notify_flag and session.context_message_id != session.context_thread_id:
                 council_role_id = self.bot.config.get("roles", {}).get("councilModerator")
                 auditor_role_id = self.bot.config.get("roles", {}).get("executionAuditor")
                 mentions = []

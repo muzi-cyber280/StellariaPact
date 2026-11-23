@@ -73,6 +73,21 @@ class ConfirmationSessionRepository:
         result = await self.session.exec(statement)
         return result.one_or_none()
 
+    async def lock_pending_rediscuss_session(self, session_id: int) -> ConfirmationSession | None:
+        """先取得写锁，再读取同一重新讨论请求，串行处理多个面板的答复。"""
+        statement = (
+            update(ConfirmationSession)
+            .where(
+                ConfirmationSession.id == session_id,  # type: ignore
+                ConfirmationSession.context == "proposal_rediscuss",
+                ConfirmationSession.status == ConfirmationStatus.PENDING,
+            )
+            .values(status=ConfirmationStatus.PENDING)
+            .returning(ConfirmationSession)
+        )
+        result = await self.session.exec(statement)
+        return result.scalar_one_or_none()
+
     async def add_confirmation(
         self, session: ConfirmationSession, role: str, user_id: int
     ) -> ConfirmationSession:

@@ -19,8 +19,9 @@ from StellariaPact.cogs.Moderation.views.ModerationEmbedBuilder import Moderatio
 from StellariaPact.cogs.Moderation.views.ObjectionRemovalModal import (
     ObjectionRemovalModal,
 )
+from StellariaPact.cogs.Moderation.views.RediscussObjectionButton import RediscussObjectionButton
 from StellariaPact.cogs.Moderation.views.SelfAbandonReasonModal import SelfAbandonReasonModal
-from StellariaPact.dto import ProposalDto
+from StellariaPact.dto import ConfirmationSessionDto, ProposalDto
 from StellariaPact.share import StellariaPactBot, UnitOfWork, safeDefer
 from StellariaPact.share.auth import RoleGuard
 from StellariaPact.share.enums import ObjectionResolutionType, ProposalStatus
@@ -389,6 +390,14 @@ class Moderation(commands.Cog):
                     1,
                 )
 
+            session = result_dto.session_dto
+            if (session.payload or {}).get("objection_consents"):
+                await self._send_rediscuss_objection_panels(interaction.channel, session)
+                await self.bot.api_scheduler.submit(
+                    interaction.followup.send("已请各异议发起人确认。", ephemeral=True), 1
+                )
+                return
+
             # --- 构建 UI & 发送消息 ---
             role_display_names = {}
             for role_key, role_id_str in result_dto.role_display_names.items():
@@ -453,6 +462,55 @@ class Moderation(commands.Cog):
             await self.bot.api_scheduler.submit(
                 interaction.followup.send("发生未知错误，请联系技术员。", ephemeral=True), 1
             )
+
+    async def _send_rediscuss_objection_panels(
+        self, thread: discord.Thread, session: ConfirmationSessionDto
+    ) -> None:
+        """逐条公开征询异议发起人，仅允许通知该条异议的发起人。"""
+        message_ids: dict[str, int] = {}
+        payload = session.payload or {}
+        try:
+            for option_key, objection in payload["objection_consents"].items():
+                creator_id = objection["creator_id"]
+                embed = ModerationEmbedBuilder.build_rediscuss_objection_embed(
+                    objection,
+                    "请异议发起人确认是否同意让提案恢复讨论。",
+                    payload["resolution_type"],
+                    session.reason,
+                )
+                view = discord.ui.View(timeout=None)
+                view.add_item(RediscussObjectionButton(session.id, option_key, True))
+                view.add_item(RediscussObjectionButton(session.id, option_key, False))
+                message = await self.bot.api_scheduler.submit(
+                    thread.send(
+                        content=f"<@{creator_id}>",
+                        embed=embed,
+                        view=view,
+                        allowed_mentions=discord.AllowedMentions(
+                            everyone=False,
+                            users=[discord.Object(id=creator_id)],
+                            roles=False,
+                            replied_user=False,
+                        ),
+                    ),
+                    2,
+                )
+                message_ids[option_key] = message.id
+
+            await self.logic.register_rediscuss_panels(session.id, message_ids)
+        except Exception:
+            await self.logic.register_rediscuss_panels(session.id, None)
+            for message_id in message_ids.values():
+                try:
+                    await self.bot.api_scheduler.submit(
+                        thread.get_partial_message(message_id).edit(
+                            content="确认面板发布失败，请重新发起命令。", embed=None, view=None
+                        ),
+                        2,
+                    )
+                except discord.HTTPException:
+                    logger.warning("清理重新讨论确认面板 %s 失败", message_id, exc_info=True)
+            raise
 
     async def _initiate_abandon_confirmation(
         self, interaction: discord.Interaction, reason: str, notify_roles: bool

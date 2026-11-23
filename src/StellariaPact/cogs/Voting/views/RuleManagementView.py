@@ -123,7 +123,7 @@ class RuleManagementView(discord.ui.View):
             style=discord.ButtonStyle.primary,
             row=0,
             custom_id="rule_manage_notify",
-            disabled=is_closed,
+            disabled=is_closed or self.message_id == self.thread_id,
         )
         btn_notify.callback = self.toggle_notify
         self.add_item(btn_notify)

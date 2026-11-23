@@ -11,6 +11,8 @@ class VoteView(discord.ui.View):
     第二行：创建投票选项、创建异议
     """
 
+    _button_id_prefix = ""
+
     def __init__(self, bot: StellariaPactBot, vote_details: VoteDetailDto | None = None):
         super().__init__(timeout=None)  # 持久化视图
         self.bot = bot
@@ -27,7 +29,7 @@ class VoteView(discord.ui.View):
             label="投票",
             style=discord.ButtonStyle.primary,
             row=0,
-            custom_id="btn_manage_vote",
+            custom_id=f"{self._button_id_prefix}btn_manage_vote",
             disabled=not is_active,
         )
         btn_manage.callback = self.manage_vote
@@ -37,7 +39,7 @@ class VoteView(discord.ui.View):
             label="规则管理",
             style=discord.ButtonStyle.secondary,
             row=0,
-            custom_id="btn_manage_rules",
+            custom_id=f"{self._button_id_prefix}btn_manage_rules",
         )
         btn_rules.callback = self.manage_rules
         self.add_item(btn_rules)
@@ -47,7 +49,7 @@ class VoteView(discord.ui.View):
             label="创建投票选项",
             style=discord.ButtonStyle.secondary,
             row=1,
-            custom_id="btn_create_normal",
+            custom_id=f"{self._button_id_prefix}btn_create_normal",
             disabled=not is_active,
         )
         btn_normal.callback = self.create_normal
@@ -57,7 +59,7 @@ class VoteView(discord.ui.View):
             label="创建异议",
             style=discord.ButtonStyle.secondary,
             row=1,
-            custom_id="btn_create_objection",
+            custom_id=f"{self._button_id_prefix}btn_create_objection",
             disabled=not is_active,
         )
         btn_objection.callback = self.create_objection

@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -10,6 +11,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from StellariaPact.cogs.Voting.listeners.InnerEventListener import InnerEventListener
 from StellariaPact.cogs.Voting.listeners.ModerationEventListener import ModerationEventListener
 from StellariaPact.cogs.Voting.views.VoteView import VoteView
+from StellariaPact.cogs.Voting.views.VotingChannelView import VotingChannelView
 from StellariaPact.dto import ProposalDto
 from StellariaPact.models.Proposal import Proposal
 from StellariaPact.models.VoteOption import VoteOption
@@ -122,6 +124,42 @@ class VotePanelInitializationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list((await session.exec(select(VoteSession))).all()), [])
             self.assertEqual(list((await session.exec(select(VoteOption))).all()), [])
 
+    async def test_first_post_has_four_buttons_and_no_initial_options_or_mentions(self):
+        thread = Mock(spec=discord.Thread)
+        thread.id = 100
+        thread.guild = self.thread.guild
+        thread.send = AsyncMock()
+        thread.starter_message = SimpleNamespace(
+            id=100, content="提案正文", edit=AsyncMock()
+        )
+        with patch(
+            "StellariaPact.cogs.Voting.listeners.ModerationEventListener."
+            "DiscordUtils.fetch_thread",
+            new=AsyncMock(return_value=thread),
+        ):
+            await asyncio.gather(
+                self.listener.on_proposal_starter_vote_requested(self.proposal),
+                self.listener.on_proposal_starter_vote_requested(self.proposal),
+            )
+
+        thread.starter_message.edit.assert_awaited_once()
+        thread.send.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        edit = thread.starter_message.edit.await_args.kwargs
+        self.assertNotIn("content", edit)
+        self.assertEqual(edit["allowed_mentions"].to_dict(), {"parse": []})
+        self.assertEqual(edit["embeds"][1].description, "暂无选项")
+        self.assertEqual(
+            [item.label for item in edit["view"].children],
+            ["投票", "规则管理", "创建投票选项", "创建异议"],
+        )
+        async with AsyncSession(self.engine) as session:
+            vote = (await session.exec(select(VoteSession))).one()
+            self.assertEqual(vote.context_message_id, 100)
+            self.assertFalse(vote.notify_flag)
+            self.assertEqual(vote.total_choices, 0)
+            self.assertEqual(list((await session.exec(select(VoteOption))).all()), [])
+
     async def test_explicit_options_are_preserved(self):
         await self.create_panel(["同意方案甲", "同意方案乙"])
         async with AsyncSession(self.engine) as session:
@@ -231,3 +269,19 @@ class VoteViewCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(all(not item.disabled for item in active.children))
         self.assertEqual([item.disabled for item in closed.children], [True, False, True, True])
+
+        for status, original in [(1, active), (0, closed)]:
+            with self.subTest(mirror_status=status):
+                mirror = VotingChannelView(bot, SimpleNamespace(status=status))
+                self.assertTrue(mirror.is_persistent())
+                self.assertEqual(
+                    [item.to_component_dict() for item in mirror.children],
+                    [
+                        {**item.to_component_dict(), "custom_id": f"mirror_{item.custom_id}"}
+                        for item in original.children
+                    ],
+                )
+                self.assertEqual(
+                    [item.row for item in mirror.children],
+                    [item.row for item in original.children],
+                )

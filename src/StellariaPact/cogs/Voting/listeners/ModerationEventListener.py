@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -10,6 +11,7 @@ from StellariaPact.dto import ProposalDto
 from StellariaPact.dto.vote_session import OptionResult, VoteDetailDto
 from StellariaPact.qo.vote_session import CreateVoteSessionQo
 from StellariaPact.share import DiscordUtils, StellariaPactBot, TimeUtils, UnitOfWork
+from StellariaPact.share.enums import VoteDuration
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +20,7 @@ class ModerationEventListener(commands.Cog):
     def __init__(self, bot: StellariaPactBot):
         self.bot = bot
         self.logic: VotingLogic = VotingLogic(bot)
+        self._starter_vote_lock = asyncio.Lock()
 
     @commands.Cog.listener()
     async def on_vote_session_created(
@@ -86,6 +89,38 @@ class ModerationEventListener(commands.Cog):
             )
 
     @commands.Cog.listener()
+    async def on_proposal_starter_vote_requested(self, proposal: ProposalDto):
+        """为通过转段确认的讨论帖创建没有初始选项的首楼投票。"""
+        thread_id = proposal.discussion_thread_id
+        if not thread_id:
+            return
+
+        try:
+            thread = await DiscordUtils.fetch_thread(self.bot, thread_id)
+            if not isinstance(thread, discord.Thread):
+                return
+            async with self._starter_vote_lock:
+                async with UnitOfWork(self.bot.db_handler) as uow:
+                    existing = await uow.vote_session.get_vote_session_by_context_message_id(
+                        thread_id
+                    )
+                    if existing:
+                        return
+
+                await self._create_in_thread_vote(
+                    proposal,
+                    thread,
+                    VoteDuration.PROPOSAL_DEFAULT,
+                    anonymous=True,
+                    realtime=True,
+                    notify=False,
+                    options=[],
+                    on_starter=True,
+                )
+        except Exception:
+            logger.exception("为提案 %s 创建首楼投票失败", proposal.id)
+
+    @commands.Cog.listener()
     async def on_intake_founders_panel_requested(
         self,
         intake_id: int,
@@ -113,7 +148,9 @@ class ModerationEventListener(commands.Cog):
         max_choices_per_user: int = 999999,
         ui_style: int = 1,
         description: str | None = None,
-        creator: discord.User | discord.Member | None = None
+        creator: discord.User | discord.Member | None = None,
+        *,
+        on_starter: bool = False,
     ):
         """
         在讨论帖内创建核心投票面板并保存到数据库
@@ -163,7 +200,7 @@ class ModerationEventListener(commands.Cog):
                 guild_id=thread.guild.id,
                 thread_id=thread.id,
                 proposal_id=proposal_dto.id,
-                context_message_id=0,  # 占位，后续更新
+                context_message_id=starter_message.id if on_starter else 0,
                 realtime=realtime,
                 anonymous=anonymous,
                 notify_flag=notify,
@@ -185,7 +222,8 @@ class ModerationEventListener(commands.Cog):
                 creator_id=creator.id if creator else None,
                 creator_name=creator.display_name if creator else None
             )
-            await uow.commit()
+            if not on_starter:
+                await uow.commit()
 
             # 从数据库查询刚创建的选项，构建 VoteDetailDto
             vote_options = await uow.vote_option.get_vote_options(session_dto.id)
@@ -226,6 +264,16 @@ class ModerationEventListener(commands.Cog):
                 topic=proposal_dto.title,
                 vote_details=initial_vote_details,
             )
+            if on_starter:
+                await self.bot.api_scheduler.submit(
+                    starter_message.edit(
+                        embeds=embeds, view=view, allowed_mentions=discord.AllowedMentions.none()
+                    ),
+                    priority=5,
+                )
+                initial_vote_details.context_message_id = starter_message.id
+                return initial_vote_details
+
             message = await self.bot.api_scheduler.submit(
                 thread.send(embeds=embeds, view=view), priority=5
             )
