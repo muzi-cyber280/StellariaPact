@@ -33,6 +33,15 @@ class UserVoteRepository:
             return None
         return UserVoteDto.model_validate(vote)
 
+    async def get_votes_by_session_ids(self, session_ids: Sequence[int]) -> Sequence[UserVote]:
+        """
+        批量获取多个会话下的全部投票记录
+        """
+        if not session_ids:
+            return []
+        statement = select(UserVote).where(UserVote.session_id.in_(session_ids))  # type: ignore
+        return (await self.session.exec(statement)).all()
+
     async def record_vote(self, qo: RecordVoteQo, vote_session: VoteSession) -> VoteSession:
         """
         记录或更新用户的投票。

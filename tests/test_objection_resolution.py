@@ -168,7 +168,7 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
             ).all()
             self.assertEqual(len(votes), 1)
 
-    async def test_malicious_rediscuss_bypasses_blocker_and_persists_payload(self) -> None:
+    async def test_consent_path_keeps_age_gate_and_default_path_skips_it(self) -> None:
         await self._seed_proposal(objection_count=1)
         async with AsyncSession(self.engine) as session:
             option = (await session.exec(select(VoteOption))).one()
@@ -177,6 +177,7 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
 
         logic = ModerationLogic(self.bot)  # type: ignore[arg-type]
+        # 显式征询发起人时仍保留一小时等待，避免刚发布就骚扰发起人
         with self.assertRaisesRegex(ValueError, "未满 1 小时"):
             await logic.handle_rediscuss_proposal(
                 channel_id=100,
@@ -184,22 +185,22 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
                 user_id=40,
                 user_role_ids={101},
                 resolution_type=ObjectionResolutionType.NORMAL,
+                request_consent=True,
             )
 
+        # 默认路径直接进入提案组双重确认，不再被多数票或时长拦住
         result = await logic.handle_rediscuss_proposal(
             channel_id=100,
             guild_id=1,
             user_id=40,
             user_role_ids={101},
-            resolution_type=ObjectionResolutionType.MALICIOUS,
-            description="恶意违规",
+            resolution_type=ObjectionResolutionType.NORMAL,
         )
         self.assertIsNotNone(result)
         self.assertEqual(
             result.session_dto.payload,  # type: ignore[union-attr]
-            {"resolution_type": int(ObjectionResolutionType.MALICIOUS)},
+            {"resolution_type": int(ObjectionResolutionType.NORMAL)},
         )
-        self.assertEqual(result.session_dto.reason, "恶意违规")  # type: ignore[union-attr]
 
     async def test_majority_objections_require_each_authors_consent(self) -> None:
         proposal_id, vote_session_id, option_ids = await self._seed_proposal(objection_count=3)
@@ -213,7 +214,7 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
 
         logic = ModerationLogic(self.bot)
-        result = await logic.handle_rediscuss_proposal(100, 1, 40, {101})
+        result = await logic.handle_rediscuss_proposal(100, 1, 40, {101}, request_consent=True)
         assert result is not None and result.session_dto.payload is not None
         request_id = result.session_dto.id
         first, second = map(str, option_ids[:2])
@@ -273,7 +274,7 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
 
         logic = ModerationLogic(self.bot)
-        result = await logic.handle_rediscuss_proposal(100, 1, 40, {101})
+        result = await logic.handle_rediscuss_proposal(100, 1, 40, {101}, request_consent=True)
         assert result is not None
         request_id = result.session_dto.id
         option_key = str(option_ids[0])
@@ -298,45 +299,38 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNotNone(await logic.handle_rediscuss_proposal(100, 1, 40, {101}))
 
-    async def test_normal_multi_remove_rejects_entire_selection_and_malicious_bypasses(
-        self,
-    ) -> None:
+    async def test_normal_multi_remove_proceeds_and_records_tallies(self) -> None:
         _, _, option_ids = await self._seed_proposal()
         async with AsyncSession(self.engine) as session:
-            blocked_option = await session.get(VoteOption, option_ids[1])
-            assert blocked_option is not None
-            blocked_option.created_at = datetime.now(timezone.utc)
-            session.add(blocked_option)
+            # 第二条异议刚发布也不应再阻塞移除
+            fresh_option = await session.get(VoteOption, option_ids[1])
+            assert fresh_option is not None
+            fresh_option.created_at = datetime.now(timezone.utc)
+            session.add(fresh_option)
             await session.commit()
 
         logic = ModerationLogic(self.bot)  # type: ignore[arg-type]
-        with self.assertRaisesRegex(ValueError, "未满 1 小时"):
-            await logic.handle_remove_objections(
-                channel_id=100,
-                guild_id=1,
-                user_id=40,
-                user_role_ids={101},
-                option_ids=option_ids,
-                resolution_type=ObjectionResolutionType.NORMAL,
-                description=None,
-            )
-
         result = await logic.handle_remove_objections(
             channel_id=100,
             guild_id=1,
             user_id=40,
             user_role_ids={101},
             option_ids=option_ids,
-            resolution_type=ObjectionResolutionType.MALICIOUS,
-            description="恶意违规",
+            resolution_type=ObjectionResolutionType.NORMAL,
+            description="委员裁定",
         )
         self.assertIsNotNone(result)
         payload = result.session_dto.payload  # type: ignore[union-attr]
-        self.assertEqual(payload["resolution_type"], 2)  # type: ignore[index]
-        self.assertEqual(
-            {item["id"] for item in payload["objections"]},  # type: ignore[index,union-attr]
-            set(option_ids),
-        )
+        self.assertEqual(payload["resolution_type"], 1)  # type: ignore[index]
+        objections = {
+            item["id"]: item for item in payload["objections"]  # type: ignore[index,union-attr]
+        }
+        self.assertEqual(set(objections), set(option_ids))
+        # 确认面板需要带票数与发布时间，供确认人知情
+        for item in objections.values():
+            self.assertIn("approve", item)
+            self.assertIn("reject", item)
+            self.assertTrue(item["created_at"])
 
     async def test_malicious_history_is_scoped_counted_and_limited(self) -> None:
         now = datetime.now(timezone.utc)

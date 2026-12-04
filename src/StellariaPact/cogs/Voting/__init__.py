@@ -10,6 +10,7 @@ from .listeners.DiscussionMessageListener import DiscussionMessageListener
 from .listeners.InnerEventListener import InnerEventListener
 from .listeners.MessageEventApiCog import MessageEventApiCog
 from .listeners.ModerationEventListener import ModerationEventListener
+from .tasks.ObjectionSettler import ObjectionSettler
 from .tasks.VoteCloser import VoteCloser
 from .views.VoteView import VoteView
 from .views.VotingChannelView import VotingChannelView
@@ -23,6 +24,7 @@ __all__ = [
     "InnerEventListener",
     "DiscussionMessageListener",
     "MessageEventApiCog",
+    "ObjectionSettler",
     "VoteCloser",
     "VoteView",
     "VotingChannelView",
@@ -64,6 +66,7 @@ async def setup(bot: StellariaPactBot) -> None:
     cogs_to_load = [
         voting_cog,
         VoteCloser(bot),
+        ObjectionSettler(bot),
         ModerationEventListener(bot),
         message_listener,
         InnerEventListener(bot),

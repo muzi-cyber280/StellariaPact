@@ -8,7 +8,8 @@ import discord
 
 from StellariaPact.cogs.Voting.EligibilityService import EligibilityService
 from StellariaPact.dto import ConfirmationSessionDto, ProposalDto
-from StellariaPact.dto.vote_session import OptionResult, VoteDetailDto
+from StellariaPact.dto.vote_session import ObjectionSettlementDto, OptionResult, VoteDetailDto
+from StellariaPact.share.enums import VoteDuration
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +46,41 @@ class VoteEmbedBuilder:
                 f"✅ 赞成异议: {option.approve_votes} | "
                 f"❌ 反对异议: {option.reject_votes}"
             )
+        # 进行中的异议显示自动结算时间，避免大家以为能一直投
+        if option.is_active and option.created_at:
+            deadline = option.created_at + timedelta(hours=VoteDuration.OBJECTION_DEFAULT)
+            lines.append(f"⏳ 自动结算: <t:{int(deadline.timestamp())}:R>")
         if not option.is_active and option.closed_at:
             closed_ts = int(option.closed_at.timestamp())
             lines.append(f"结束时间: <t:{closed_ts}:F>")
         return "\n".join(lines)
+
+    @staticmethod
+    def build_objection_settlement_embed(
+        settlement: ObjectionSettlementDto,
+    ) -> discord.Embed:
+        """构建异议满 12 小时自动结算的公告。"""
+        embed = discord.Embed(
+            title="⏰ 异议投票已自动结算",
+            description=(
+                f"以下异议已满 {VoteDuration.OBJECTION_DEFAULT} 小时，"
+                "票数已冻结，后续投票不再计入。"
+            ),
+            color=discord.Color.orange(),
+        )
+        for option in settlement.options:
+            passed = option.approve_votes > option.reject_votes
+            embed.add_field(
+                name=f"异议 {option.choice_index}: {'成立' if passed else '不成立'}",
+                value=(
+                    f"{discord.utils.escape_markdown(option.choice_text)[:300]}\n"
+                    f"✅ 赞成 {option.approve_votes} | ❌ 反对 {option.reject_votes}"
+                    f" | 总票数 {option.total_votes}"
+                )[:1024],
+                inline=False,
+            )
+        embed.set_footer(text="请提案委跟进异议结果")
+        return embed
 
     @staticmethod
     def create_confirmation_embed(title: str, description: str) -> discord.Embed:

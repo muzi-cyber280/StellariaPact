@@ -23,7 +23,7 @@ from StellariaPact.dto import (
     VoteMessageMirrorDto,
     VoteSessionDto,
 )
-from StellariaPact.dto.vote_session import VoteDetailDto
+from StellariaPact.dto.vote_session import ObjectionSettlementDto, VoteDetailDto
 from StellariaPact.qo.user_vote import RecordVoteQo
 from StellariaPact.share import (
     DiscordUtils,
@@ -604,6 +604,19 @@ class InnerEventListener(commands.Cog):
                 f"处理 'on_vote_settings_changed' 事件时出错 (消息ID: {message_id}): {e}",
                 exc_info=True,
             )
+
+    @commands.Cog.listener()
+    async def on_objection_vote_settled(self, settlement: ObjectionSettlementDto):
+        """发布异议满 12 小时自动结算的公告。"""
+        try:
+            thread = await DiscordUtils.fetch_thread(self.bot, settlement.thread_id)
+            if not isinstance(thread, discord.Thread):
+                logger.warning("找不到异议结算所属帖子 thread=%s", settlement.thread_id)
+                return
+            embed = VoteEmbedBuilder.build_objection_settlement_embed(settlement)
+            await self.bot.api_scheduler.submit(thread.send(embed=embed), priority=4)
+        except Exception:
+            logger.exception("发送异议结算公告失败 thread=%s", settlement.thread_id)
 
     @commands.Cog.listener()
     async def on_vote_details_updated(self, vote_details: VoteDetailDto):

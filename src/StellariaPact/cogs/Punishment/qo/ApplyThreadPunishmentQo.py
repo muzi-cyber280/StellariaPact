@@ -36,3 +36,12 @@ class ApplyThreadPunishmentQo:
 
     off_topic_confirmed: bool = False
     """管理员是否已确认在有累计记录时继续歪楼滑坡处罚。"""
+
+    custom_reason: str | None = None
+    """弹窗里人工填写的理由，留空时使用默认理由。"""
+
+    custom_mute_minutes: int | None = None
+    """人工填写的禁言分钟数，留空时按档位计算。"""
+
+    custom_permanent_mute: bool = False
+    """是否人工改为永久禁言。"""

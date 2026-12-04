@@ -18,3 +18,4 @@ class OptionResult(BaseModel):
     total_votes: int = Field(..., description="总票数")
     is_active: bool = Field(default=True, description="该选项是否仍可投票")
     closed_at: Optional[datetime] = Field(default=None, description="该选项的结束时间")
+    created_at: Optional[datetime] = Field(default=None, description="该选项的创建时间")

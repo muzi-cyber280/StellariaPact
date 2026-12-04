@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
@@ -8,7 +9,11 @@ import discord
 from StellariaPact.cogs.Voting.EligibilityService import EligibilityService
 from StellariaPact.cogs.Voting.qo import DeleteVoteQo
 from StellariaPact.dto import ConfirmationSessionDto, UserActivityDto, VoteSessionDto
-from StellariaPact.dto.vote_session import VoteDetailDto
+from StellariaPact.dto.vote_session import (
+    ObjectionSettlementDto,
+    OptionResult,
+    VoteDetailDto,
+)
 from StellariaPact.models.VoteOption import VoteOption
 from StellariaPact.models.VoteSession import VoteSession
 from StellariaPact.qo.user_activity import UpdateUserActivityQo
@@ -17,6 +22,7 @@ from StellariaPact.qo.vote_session import AdjustVoteTimeQo
 from StellariaPact.repository.VoteSessionRepository import VoteSessionRepository
 from StellariaPact.share import BusinessRuleError, StellariaPactBot, TimeUtils, UnitOfWork
 from StellariaPact.share.auth import RoleGuard
+from StellariaPact.share.enums import VoteDuration
 
 logger = logging.getLogger(__name__)
 
@@ -469,6 +475,70 @@ class VotingLogic:
                 vote_options = await uow.vote_option.get_vote_options(vote_session_model.id)
 
             return uow.vote_session.get_vote_details_dto(vote_session_model, vote_options)
+
+    async def settle_expired_objections(self) -> list[ObjectionSettlementDto]:
+        """关闭满 12 小时的异议选项，并在提交后刷新相关面板。"""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=VoteDuration.OBJECTION_DEFAULT)
+        settlements: list[ObjectionSettlementDto] = []
+        context_message_ids: set[int] = set()
+        async with UnitOfWork(self.bot.db_handler) as uow:
+            options = list(await uow.vote_option.get_expired_active_objections(cutoff))
+            if not options:
+                return []
+            session_ids = sorted({option.session_id for option in options})
+            sessions = list(await uow.vote_session.get_sessions_by_ids(session_ids))
+            votes = await uow.user_vote.get_votes_by_session_ids(session_ids)
+            # 一次遍历统计每条异议的赞成与反对，避免按选项逐条查询
+            tallies = Counter(
+                (vote.session_id, vote.choice_index, vote.choice) for vote in votes
+            )
+            closed_options = await uow.vote_option.close_expired_objections(
+                options, resolution_description="满 12 小时自动结算"
+            )
+            # 事务内转成纯 DTO，避免提交后访问游离的 ORM 对象
+            session_by_id = {session.id: session for session in sessions}
+            settled_by_session: dict[int, list[OptionResult]] = {}
+            for option in closed_options:
+                approve = tallies[option.session_id, option.choice_index, 1]
+                reject = tallies[option.session_id, option.choice_index, 0]
+                settled_by_session.setdefault(option.session_id, []).append(
+                    OptionResult(
+                        option_id=option.id,
+                        creator_id=option.creator_id,
+                        choice_index=option.choice_index,
+                        choice_text=option.choice_text,
+                        approve_votes=approve,
+                        reject_votes=reject,
+                        total_votes=approve + reject,
+                        is_active=False,
+                        closed_at=option.closed_at,
+                        created_at=option.created_at,
+                    )
+                )
+            settled_at = datetime.now(timezone.utc)
+            for session_id, option_results in settled_by_session.items():
+                session = session_by_id.get(session_id)
+                if session is None:
+                    continue
+                settlements.append(
+                    ObjectionSettlementDto(
+                        guild_id=session.guild_id,
+                        thread_id=session.context_thread_id,
+                        settled_at=settled_at,
+                        options=option_results,
+                    )
+                )
+                if session.context_message_id:
+                    context_message_ids.add(session.context_message_id)
+            await uow.commit()
+        # 提交后再刷新面板，避免把 Discord 调用包进数据库事务
+        for message_id in context_message_ids:
+            try:
+                details = await self.get_vote_details(message_id)
+                self.bot.dispatch("vote_details_updated", details)
+            except Exception:
+                logger.exception("刷新结算后的投票面板失败 message_id=%s", message_id)
+        return settlements
 
     async def delete_vote_option(self, message_id: int, option_id: int) -> VoteDetailDto:
         """

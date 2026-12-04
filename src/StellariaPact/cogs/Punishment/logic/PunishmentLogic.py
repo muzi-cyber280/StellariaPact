@@ -8,8 +8,18 @@ from StellariaPact.share import StellariaPactBot, UnitOfWork
 from StellariaPact.share.BusinessRuleError import BusinessRuleError
 from StellariaPact.share.enums import LogOperationType, PunishmentType
 
-from ..constants import OFF_TOPIC_REASON, PERMANENT_THREAD_MUTE, chinese_number
-from ..dto import PunishmentRecordDto, ThreadPunishmentHistoryDto, ThreadPunishmentResult
+from ..constants import (
+    CUMULATIVE_TIER_MINUTES,
+    OFF_TOPIC_REASON,
+    PERMANENT_THREAD_MUTE,
+    chinese_number,
+)
+from ..dto import (
+    PunishmentRecordDto,
+    PunishmentTierDto,
+    ThreadPunishmentHistoryDto,
+    ThreadPunishmentResult,
+)
 from ..qo import (
     ApplyThreadPunishmentQo,
     LiftThreadPunishmentQo,
@@ -81,6 +91,21 @@ class PunishmentLogic:
                     record = None
             return PunishmentRecordDto.model_validate(record) if record is not None else None
 
+    def describe_cumulative_tier(self, count: int) -> PunishmentTierDto:
+        """按当前累计次数计算下一次处罚档位。"""
+        ordinal = count + 1
+        minutes = CUMULATIVE_TIER_MINUTES.get(ordinal)
+        return PunishmentTierDto(
+            ordinal=ordinal,
+            minutes=minutes,
+            is_permanent=minutes is None,
+            label=(
+                f"第{chinese_number(ordinal)}次：永久禁言本帖"
+                if minutes is None
+                else f"第{chinese_number(ordinal)}次：禁言 {minutes} 分钟"
+            ),
+        )
+
     async def apply_thread_punishment(self, qo: ApplyThreadPunishmentQo) -> ThreadPunishmentResult:
         """原子地计算累计档位、更新处罚状态和历史，并同步缓存。"""
         # 在共享锁内完成档位计算、数据库写入和缓存同步。
@@ -100,15 +125,25 @@ class PunishmentLogic:
                     counts_toward_cumulative = quick_mode == "cumulative"
                     now = datetime.now(timezone.utc)
                     if quick_mode == "cumulative":
-                        ordinal = count + 1
-                        minutes = {1: 5, 2: 10, 3: 30}.get(ordinal)
-                        mute_end_time = (
-                            now + timedelta(minutes=minutes)
-                            if minutes is not None
-                            else PERMANENT_THREAD_MUTE
+                        tier = self.describe_cumulative_tier(count)
+                        # 人工覆盖优先：永久、指定分钟数、留空按档位
+                        if qo.custom_permanent_mute:
+                            mute_end_time = PERMANENT_THREAD_MUTE
+                        elif qo.custom_mute_minutes is not None:
+                            mute_end_time = (
+                                now + timedelta(minutes=qo.custom_mute_minutes)
+                                if qo.custom_mute_minutes > 0
+                                else None
+                            )
+                        elif tier.minutes is not None:
+                            mute_end_time = now + timedelta(minutes=tier.minutes)
+                        else:
+                            mute_end_time = PERMANENT_THREAD_MUTE
+                        reason = qo.custom_reason or (
+                            f"{OFF_TOPIC_REASON}，{chinese_number(tier.ordinal)}次处罚"
                         )
-                        reason = f"{OFF_TOPIC_REASON}，{chinese_number(ordinal)}次处罚"
                     else:
+                        # 歪楼固定五分钟且不计累计；已有累计时由弹窗确认是否坚持
                         if count and not qo.off_topic_confirmed:
                             raise BusinessRuleError(
                                 f"该用户已有 {count} 次累计处罚，请重新使用指令确认处罚方式。"
@@ -122,8 +157,11 @@ class PunishmentLogic:
                     )
                     if existing is not None:
                         voting_allowed = existing.validation != 0
-                        if existing.mute_end_time is not None:
-                            mute_end_time = max(existing.mute_end_time, mute_end_time)
+                        # 自定义 0 分钟不禁言时，仍保留此前更长的禁言
+                        if existing.mute_end_time is not None and (
+                            mute_end_time is None or existing.mute_end_time > mute_end_time
+                        ):
+                            mute_end_time = existing.mute_end_time
 
                 # 更新资格状态并记录实际生效的处罚结果。
                 await uow.user_activity.update_user_validation_status(

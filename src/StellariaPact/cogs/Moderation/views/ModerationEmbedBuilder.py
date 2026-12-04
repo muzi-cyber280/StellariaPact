@@ -130,11 +130,28 @@ class ModerationEmbedBuilder:
                     inline=False,
                 )
             else:
-                objection_lines = [
-                    f"- {discord.utils.escape_markdown(str(item.get('text', '未知异议')))[:160]}"
-                    for item in payload.get("objections", [])
-                    if isinstance(item, dict)
-                ]
+                objection_lines = []
+                for item in payload.get("objections", []):
+                    if not isinstance(item, dict):
+                        continue
+                    text = discord.utils.escape_markdown(
+                        str(item.get("text", "未知异议"))
+                    )[:120]
+                    # 票数与发布时间让确认人看到这是不是多数票异议
+                    detail_parts = []
+                    approve = item.get("approve")
+                    reject = item.get("reject")
+                    if isinstance(approve, int) and isinstance(reject, int):
+                        detail_parts.append(f"✅ {approve} / ❌ {reject}")
+                    created_at = item.get("created_at")
+                    if isinstance(created_at, str):
+                        try:
+                            created_ts = int(datetime.fromisoformat(created_at).timestamp())
+                            detail_parts.append(f"发布于 <t:{created_ts}:R>")
+                        except ValueError:
+                            pass
+                    detail = f"（{'，'.join(detail_parts)}）" if detail_parts else ""
+                    objection_lines.append(f"- {text}{detail}")
                 chunks: list[str] = []
                 current = ""
                 for line in objection_lines:
