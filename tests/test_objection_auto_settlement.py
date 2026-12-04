@@ -69,6 +69,28 @@ async def seed(engine, *, option_age_hours: float = 13, session_status: int = 1)
                     choice_index=1,
                     choice=0,
                 ),
+                # 普通选项的同序号票不应计入异议结算
+                UserVote(
+                    session_id=vote_session.id,
+                    user_id=9401,
+                    option_type=0,
+                    choice_index=1,
+                    choice=1,
+                ),
+                UserVote(
+                    session_id=vote_session.id,
+                    user_id=9402,
+                    option_type=0,
+                    choice_index=1,
+                    choice=1,
+                ),
+                UserVote(
+                    session_id=vote_session.id,
+                    user_id=9403,
+                    option_type=0,
+                    choice_index=1,
+                    choice=0,
+                ),
             ]
         )
         await session.flush()

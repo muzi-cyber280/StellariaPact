@@ -488,9 +488,11 @@ class VotingLogic:
             session_ids = sorted({option.session_id for option in options})
             sessions = list(await uow.vote_session.get_sessions_by_ids(session_ids))
             votes = await uow.user_vote.get_votes_by_session_ids(session_ids)
-            # 一次遍历统计每条异议的赞成与反对，避免按选项逐条查询
+            # 只统计异议票，避免与普通选项的同序号票混在一起
             tallies = Counter(
-                (vote.session_id, vote.choice_index, vote.choice) for vote in votes
+                (vote.session_id, vote.choice_index, vote.choice)
+                for vote in votes
+                if vote.option_type == 1
             )
             closed_options = await uow.vote_option.close_expired_objections(
                 options, resolution_description="满 12 小时自动结算"
