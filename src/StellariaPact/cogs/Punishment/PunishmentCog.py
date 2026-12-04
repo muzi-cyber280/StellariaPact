@@ -50,6 +50,7 @@ from .views.OffTopicConfirmationModal import OffTopicConfirmationModal
 from .views.PunishmentEmbedBuilder import PunishmentEmbedBuilder
 from .views.PunishmentHistoryModal import PunishmentHistoryModal
 from .views.PunishmentModal import PunishmentModal
+from .views.QuickPunishmentConfirmModal import QuickPunishmentConfirmModal
 from .views.RemovePunishmentModal import RemovePunishmentModal
 
 logger = logging.getLogger(__name__)
@@ -858,13 +859,19 @@ class PunishmentCog(
         interaction: discord.Interaction,
         message: discord.Message,
     ) -> None:
-        """对选中消息的真实作者执行累计处罚。"""
+        """弹出累计处罚确认窗，确认后执行。"""
         target_user = await self._resolve_message_target(interaction, message)
         if target_user is None or not await self._validate_context(interaction, target_user):
             return
-        await self.execute_quick_punishment(
-            interaction, SubmitQuickPunishmentQo(message, target_user, cumulative=True)
+        # 读取历史快照并计算本次档位，弹窗只展示快照
+        history = await self.logic.get_thread_history(
+            QueryThreadPunishmentQo(
+                thread_id=interaction.channel.id, target_user_id=target_user.id
+            )
         )
+        tier = self.logic.describe_cumulative_tier(history.cumulative_count)
+        modal = QuickPunishmentConfirmModal(self, target_user, message, history, tier)
+        await self.bot.api_scheduler.submit(interaction.response.send_modal(modal), priority=1)
 
     async def submit_manual_punishment(
         self,
@@ -1052,6 +1059,21 @@ class PunishmentCog(
                         evidence_forward_uncertain,
                     )
 
+            # 证据转发完成后再删除源消息，避免 fail_if_not_exists 导致转发失败
+            source_delete_failed = False
+            if qo.target_message is not None and qo.delete_source_message:
+                try:
+                    await self.bot.api_scheduler.submit(qo.target_message.delete(), priority=5)
+                except discord.NotFound:
+                    pass
+                except Exception:
+                    source_delete_failed = True
+                    logger.warning(
+                        "删除被处罚消息失败 message_id=%s",
+                        qo.target_message.id,
+                        exc_info=True,
+                    )
+
             # 正式公示和原帖公示统一通过位置 Qo 登记。
             location_saved = await self._save_panel_location(
                 SavePunishmentPanelQo(
@@ -1090,6 +1112,8 @@ class PunishmentCog(
                 logger.exception("帖子内处罚正式公示已发送，但原帖公示发送失败。")
 
             warnings: list[str] = []
+            if source_delete_failed:
+                warnings.append("原消息删除失败，请手动删除")
             if evidence_forward_uncertain:
                 warnings.append("证据消息转发结果未确认，请先检查公示区，缺失时人工补发")
             elif evidence_forward_failed:
@@ -1142,6 +1166,9 @@ class PunishmentCog(
                     mute_end_time=None,
                     quick_mode="cumulative" if qo.cumulative else "off_topic",
                     off_topic_confirmed=qo.off_topic_confirmed,
+                    custom_reason=qo.custom_reason,
+                    custom_mute_minutes=qo.custom_mute_minutes,
+                    custom_permanent_mute=qo.custom_permanent_mute,
                 )
             )
         except BusinessRuleError as error:
@@ -1243,7 +1270,20 @@ class PunishmentCog(
                 else "选中消息转发失败，请人工补发"
             )
 
+        # 证据转发完成后再删除源消息，避免 fail_if_not_exists 导致转发失败
+        source_delete_failed = False
+        if qo.delete_source_message:
+            try:
+                await self.bot.api_scheduler.submit(message.delete(), priority=5)
+            except discord.NotFound:
+                pass
+            except Exception:
+                source_delete_failed = True
+                logger.warning("删除被处罚消息失败 message_id=%s", message.id, exc_info=True)
+
         warnings: list[str] = []
+        if source_delete_failed:
+            warnings.append("原消息删除失败，请手动删除")
         # 将正式消息位置写回处罚记录，供历史查询使用。
         if not await self._save_panel_location(
             SavePunishmentPanelQo(

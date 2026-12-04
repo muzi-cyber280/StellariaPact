@@ -228,6 +228,32 @@ class VoteOptionRepository:
         )
         return (await self.session.exec(statement)).all()
 
+    async def get_expired_active_objections(self, cutoff: datetime) -> Sequence[VoteOption]:
+        """获取创建时间早于 cutoff 且仍在进行中的异议选项"""
+        statement = (
+            select(VoteOption)
+            .join(VoteSession, VoteSession.id == VoteOption.session_id)  # type: ignore[arg-type]
+            .where(
+                VoteSession.status == 1,
+                VoteOption.option_type == 1,
+                VoteOption.data_status == 1,
+                VoteOption.voting_status == VoteOptionStatus.ACTIVE,
+                VoteOption.created_at <= cutoff,
+            )
+            .order_by(VoteOption.created_at)  # type: ignore
+        )
+        return (await self.session.exec(statement)).all()
+
+    async def close_expired_objections(
+        self, options: Sequence[VoteOption], resolution_description: str
+    ) -> Sequence[VoteOption]:
+        """按自动结算规则关闭到期的异议选项"""
+        return await self._close_options(
+            options,
+            resolution_type=ObjectionResolutionType.NORMAL,
+            resolution_description=resolution_description,
+        )
+
     async def close_active_options(
         self,
         session_ids: list[int],

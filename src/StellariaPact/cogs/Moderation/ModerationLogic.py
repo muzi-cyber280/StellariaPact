@@ -117,6 +117,7 @@ class ModerationLogic:
         user_role_ids: set[int],
         resolution_type: int = ObjectionResolutionType.NORMAL,
         description: str | None = None,
+        request_consent: bool = False,
     ) -> Optional[ExecuteProposalResultDto]:
         """处理"重新讨论"命令的业务流程。"""
         resolution_type = ObjectionResolutionType(resolution_type)
@@ -126,11 +127,18 @@ class ModerationLogic:
             if not proposal:
                 raise ValueError("未找到关连的提案。")
             current_status = ProposalStatus(proposal.status)
-            majority_objections = await self._get_majority_objections(
-                uow, channel_id, check_minimum_age=(
-                    current_status == ProposalStatus.UNDER_OBJECTION
-                    and resolution_type == ObjectionResolutionType.NORMAL
-                ),
+            # 只有管理员显式要求征询时，才统计多数票异议并请发起人确认
+            majority_objections = (
+                await self._get_majority_objections(
+                    uow,
+                    channel_id,
+                    check_minimum_age=(
+                        current_status == ProposalStatus.UNDER_OBJECTION
+                        and resolution_type == ObjectionResolutionType.NORMAL
+                    ),
+                )
+                if request_consent
+                else []
             )
 
         payload: dict = {"resolution_type": int(resolution_type)}
@@ -264,26 +272,28 @@ class ModerationLogic:
                     channel_id, unique_option_ids
                 )
             )
+            # 一次取回帖内会话及投票，供确认面板展示每条异议的票数
+            sessions = await uow.vote_session.get_all_sessions_in_thread_with_details(channel_id)
+            tallies = Counter(
+                (session.id, vote.choice_index, vote.choice)
+                for session in sessions
+                for vote in session.userVotes
+                if vote.option_type == 1
+            )
             objection_snapshots = [
-                {"id": option.id, "text": option.choice_text}
+                {
+                    "id": option.id,
+                    "text": option.choice_text,
+                    "approve": tallies[option.session_id, option.choice_index, 1],
+                    "reject": tallies[option.session_id, option.choice_index, 0],
+                    "created_at": option.created_at.isoformat(),
+                }
                 for option in options
                 if option.id is not None
             ]
 
         if len(options) != len(unique_option_ids):
             raise ValueError("部分所选异议已结束或不属于当前提案，请重新打开菜单选择。")
-
-        if resolution_type == ObjectionResolutionType.NORMAL:
-            async with UnitOfWork(self.bot.db_handler) as uow:
-                majority = await self._get_majority_objections(
-                    uow, channel_id, check_minimum_age=True, option_ids=set(unique_option_ids)
-                )
-            if majority:
-                option = majority[0]
-                raise ValueError(
-                    f"无法操作：异议「{option.choice_text}」目前赞成票居多"
-                    f" ({option.approve_votes} vs {option.reject_votes})。"
-                )
 
         return await self._initiate_proposal_confirmation(
             channel_id=channel_id,
@@ -461,23 +471,23 @@ class ModerationLogic:
                 raise ValueError("提案状态已变化。")
 
             resolution_type = payload.get("resolution_type", ObjectionResolutionType.NORMAL)
-            majority = await self._get_majority_objections(
-                uow,
-                proposal.discussion_thread_id,
-                check_minimum_age=(
-                    proposal.status == ProposalStatus.UNDER_OBJECTION
-                    and resolution_type == ObjectionResolutionType.NORMAL
-                ),
-            )
-            author_consents = (
-                session.confirmed_parties if payload.get("objection_consents") else {}
-            )
-            if any(
-                not option.creator_id
-                or author_consents.get(str(option.option_id)) != option.creator_id
-                for option in majority
-            ):
-                raise ValueError("赞成票居多的异议需要发起人确认。")
+            # 只有显式征询过发起人时才复核答复，默认路径直接以提案组确认结果为准
+            if payload.get("objection_consents"):
+                majority = await self._get_majority_objections(
+                    uow,
+                    proposal.discussion_thread_id,
+                    check_minimum_age=(
+                        proposal.status == ProposalStatus.UNDER_OBJECTION
+                        and resolution_type == ObjectionResolutionType.NORMAL
+                    ),
+                )
+                author_consents = session.confirmed_parties
+                if any(
+                    not option.creator_id
+                    or author_consents.get(str(option.option_id)) != option.creator_id
+                    for option in majority
+                ):
+                    raise ValueError("赞成票居多的异议需要发起人确认。")
         except ValueError:
             session.status = ConfirmationStatus.CANCELED
             session.payload = {**payload, "rediscuss_stale": True}

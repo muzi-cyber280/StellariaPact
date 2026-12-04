@@ -129,6 +129,22 @@ class VoteSessionRepository:
         result = await self.session.exec(statement)
         return result.all()
 
+    async def get_sessions_by_ids(self, session_ids: Sequence[int]) -> Sequence[VoteSession]:
+        """
+        按主键批量获取投票会话
+        """
+        if not session_ids:
+            return []
+        statement = select(VoteSession).where(VoteSession.id.in_(session_ids))  # type: ignore
+        return (await self.session.exec(statement)).all()
+
+    async def get_active_sessions(self) -> Sequence[VoteSession]:
+        """
+        获取全部进行中的投票会话
+        """
+        statement = select(VoteSession).where(VoteSession.status == 1)
+        return (await self.session.exec(statement)).all()
+
     async def create_vote_session(self, qo: CreateVoteSessionQo) -> VoteSessionDto:
         """
         在指定的上下文中创建一个新的投票会话
@@ -340,6 +356,7 @@ class VoteSessionRepository:
                         option_model.voting_status == VoteOptionStatus.ACTIVE
                     ),
                     closed_at=option_model.closed_at,
+                    created_at=option_model.created_at,
                 )
 
                 option_results.append(option_result)

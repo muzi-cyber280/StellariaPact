@@ -7,5 +7,5 @@ class VoteDuration(IntEnum):
     PROPOSAL_DEFAULT = 72
     """提案默认投票持续时间（72小时）"""
 
-    OBJECTION_DEFAULT = 72
-    """异议默认投票持续时间（72小时）"""
+    OBJECTION_DEFAULT = 12
+    """异议默认结算时长（12小时）"""

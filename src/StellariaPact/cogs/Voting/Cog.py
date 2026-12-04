@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from urllib.parse import urlparse
 
@@ -25,6 +26,11 @@ class Voting(commands.Cog):
     """
     处理所有与投票相关的命令和交互。
     """
+
+    vote_panel_group = app_commands.Group(
+        name="投票",
+        description="投票面板管理",
+    )
 
     def __init__(self, bot: StellariaPactBot):
         self.bot = bot
@@ -260,6 +266,37 @@ class Voting(commands.Cog):
     # -------------------------
     # 内部辅助方法
     # -------------------------
+
+    @vote_panel_group.command(
+        name="刷新面板",
+        description="[提案组+管理组] 重绘所有进行中投票的面板",
+    )
+    @app_commands.guild_only()
+    @RoleGuard.requireRoles("stewards", "councilModerator", "executionAuditor")
+    async def refresh_vote_panels(self, interaction: discord.Interaction) -> None:
+        """逐个重绘进行中投票的帖子面板、镜像与额外镜像。"""
+        await safeDefer(interaction, ephemeral=True)
+        async with UnitOfWork(self.bot.db_handler) as uow:
+            sessions = await uow.vote_session.get_active_sessions()
+            # 事务内取出消息 ID，避免提交后访问游离对象
+            message_ids = sorted(
+                {
+                    session.context_message_id
+                    for session in sessions
+                    if session.context_message_id
+                }
+            )
+        for message_id in message_ids:
+            try:
+                details = await self.logic.get_vote_details(message_id)
+                self.bot.dispatch("vote_details_updated", details)
+                # 分批派发，避免瞬时编辑过多消息触发限速
+                await asyncio.sleep(0.5)
+            except Exception:
+                logger.exception("刷新投票面板失败 message_id=%s", message_id)
+        await interaction.followup.send(
+            f"已刷新 {len(message_ids)} 个投票面板。", ephemeral=True
+        )
 
     async def _ensure_proposal_exists(self, thread: discord.Thread) -> "ProposalDto | None":
         """

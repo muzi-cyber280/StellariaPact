@@ -24,3 +24,6 @@ class SubmitThreadPunishmentQo:
 
     evidence: tuple[discord.Attachment, ...] = ()
     """可选处罚材料附件，控制器负责读取并释放文件。"""
+
+    delete_source_message: bool = True
+    """处罚成功后是否删除被处罚的源消息。"""

@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 # 复用现有禁言截止时间字段，所有展示入口统一识别永久禁言。
 PERMANENT_THREAD_MUTE = datetime.max.replace(tzinfo=timezone.utc)
 OFF_TOPIC_REASON = "请不要歪楼滑坡"
+# 累计处罚前三次的默认禁言分钟数，第四次起按永久处理
+CUMULATIVE_TIER_MINUTES = {1: 5, 2: 10, 3: 30}
 
 
 def chinese_number(number: int, *, leading: bool = True) -> str:

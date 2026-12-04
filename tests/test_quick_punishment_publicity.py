@@ -82,6 +82,7 @@ async def test_quick_punishment_publicity_thread_lifecycle(
     interaction.followup.send = AsyncMock()
     message = MagicMock(jump_url="https://discord.com/channels/10/30/100")
     message.channel = source
+    message.delete = AsyncMock()
     # 分别模拟普通身份与特权身份的网络边界，确保入口真正使用转发服务。
     message.forward = AsyncMock(return_value=MagicMock(id=300))
     privileged_forward = AsyncMock(return_value=300)
@@ -204,3 +205,5 @@ async def test_quick_punishment_publicity_thread_lifecycle(
             assert "完成双区公示" not in response
         else:
             assert "完成双区公示" in response
+            # 源消息在证据转发之后被删除
+            message.delete.assert_awaited_once()

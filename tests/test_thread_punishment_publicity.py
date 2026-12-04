@@ -42,6 +42,7 @@ def _create_modal():
         jump_url="https://discord.com/channels/10/30/100",
     )
     target_message.forward = AsyncMock(return_value=MagicMock())
+    target_message.delete = AsyncMock()
     modal = PunishmentModal(PunishmentCog(bot), target_user, target_message)
     modal.cog.logic.save_publicity_panel = AsyncMock()
     modal.allow_voting_input._value = "否"
@@ -149,6 +150,7 @@ async def test_configured_publicity_sends_files_then_source_link(extra_token, mo
     else:
         target_message.forward.assert_awaited_once_with(publicity_channel)
     assert delivery_order == ["publicity", "evidence"]
+    target_message.delete.assert_awaited_once()
     file.close.assert_called_once_with()
     interaction.followup.send.assert_awaited_once_with(
         "已成功处罚并完成双区公示。",

@@ -143,6 +143,32 @@ class Moderation(commands.Cog):
         await self._open_objection_removal_modal(interaction)
 
     @proposal_group.command(
+        name="重建面板",
+        description="[议事督导+执行监理+管理组] 重建当前提案帖的投票面板",
+    )
+    @RoleGuard.requireRoles("councilModerator", "executionAuditor", "stewards")
+    @app_commands.guild_only()
+    async def rebuild_panel(self, interaction: discord.Interaction) -> None:
+        """按需重建或修复当前帖子的投票面板。"""
+        if not isinstance(interaction.channel, discord.Thread):
+            await interaction.response.send_message(
+                "此指令只能在提案帖子内使用。", ephemeral=True
+            )
+            return
+        async with UnitOfWork(self.bot.db_handler) as uow:
+            proposal = await uow.proposal.get_proposal_by_thread_id(interaction.channel.id)
+            if not proposal:
+                await interaction.response.send_message(
+                    "未找到关连的提案。", ephemeral=True
+                )
+                return
+            proposal_dto = ProposalDto.model_validate(proposal)
+        self.bot.dispatch("proposal_starter_vote_requested", proposal_dto, force=True)
+        await interaction.response.send_message(
+            "已请求重建当前帖子的投票面板。", ephemeral=True
+        )
+
+    @proposal_group.command(
         name="进入执行", description="[议事督导+执行监理] 将讨论中的提案变更为执行中"
     )
     @RoleGuard.requireRoles("councilModerator", "executionAuditor")
@@ -294,11 +320,13 @@ class Moderation(commands.Cog):
         notify_roles="通知相关方",
         resolution_type="类型",
         description="描述",
+        request_consent="征询异议发起人",
     )
     @app_commands.describe(
         notify_roles="是否在发起确认时通知督导和监理组 (默认为是)",
         resolution_type="异议处理类型，默认正常流程",
         description="异议处理描述（可选，最多 500 字）",
+        request_consent="是否逐条征询多数票异议发起人的同意 (默认为否，直接进入提案组双重确认)",
     )
     @app_commands.choices(
         resolution_type=[
@@ -312,6 +340,7 @@ class Moderation(commands.Cog):
         notify_roles: bool = True,
         resolution_type: app_commands.Choice[int] | None = None,
         description: app_commands.Range[str, 1, 500] | None = None,
+        request_consent: bool = False,
     ):
         """
         将提案变更为重新讨论中状态。
@@ -339,6 +368,7 @@ class Moderation(commands.Cog):
                 user_role_ids=user_role_ids,
                 resolution_type=selected_type,
                 description=description.strip() if description else None,
+                request_consent=request_consent,
             )
 
         await self._handle_confirmation_command(
