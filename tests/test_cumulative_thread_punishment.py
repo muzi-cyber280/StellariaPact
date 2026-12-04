@@ -74,6 +74,30 @@ async def lift(logic, result, *, thread_id=10, user_id=20):
 
 
 @pytest.mark.asyncio
+async def test_custom_reason_and_duration_still_count(logic):
+    """验证人工覆盖理由和时长后仍写入同一条累计记录。"""
+    zero = await apply(logic, custom_mute_minutes=0)
+    assert zero.cumulative_count == 1
+    assert zero.mute_end_time is None
+
+    before = datetime.now(timezone.utc)
+    custom = await apply(logic, custom_reason="屡次带偏讨论", custom_mute_minutes=45)
+    after = datetime.now(timezone.utc)
+    assert custom.cumulative_count == 2
+    assert custom.reason == "屡次带偏讨论"
+    assert before + timedelta(minutes=45) <= custom.mute_end_time <= after + timedelta(minutes=45)
+
+    permanent = await apply(logic, custom_permanent_mute=True)
+    assert permanent.cumulative_count == 3
+    assert permanent.mute_end_time == PERMANENT_THREAD_MUTE
+
+    # 已存在永久禁言时，后续更短的处罚不会缩短原禁言
+    short = await apply(logic, custom_mute_minutes=1)
+    assert short.cumulative_count == 4
+    assert short.mute_end_time == PERMANENT_THREAD_MUTE
+
+
+@pytest.mark.asyncio
 async def test_cumulative_tiers_scope_and_permanent_restart(logic):
     """验证五档理由、帖子和用户隔离，以及永久禁言的存储及重启拦截。"""
     for ordinal, minutes in enumerate((5, 10, 30, None, None), start=1):
