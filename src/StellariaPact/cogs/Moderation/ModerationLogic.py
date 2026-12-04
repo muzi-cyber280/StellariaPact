@@ -351,7 +351,9 @@ class ModerationLogic:
 
                 config_roles = self.bot.config.get("roles", {})
                 initiator_role_keys = [
-                    key for key, val in config_roles.items() if int(val) in user_role_ids
+                    key
+                    for key, val in config_roles.items()
+                    if val and int(val) in user_role_ids
                 ]
 
                 create_session_qo = CreateConfirmationSessionQo(

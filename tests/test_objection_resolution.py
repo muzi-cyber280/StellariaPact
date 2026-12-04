@@ -53,6 +53,8 @@ class ObjectionResolutionTests(unittest.IsolatedAsyncioTestCase):
                 "roles": {
                     "councilModerator": "101",
                     "executionAuditor": "102",
+                    # 未配置的可选身份组不应影响确认流程
+                    "voteCreationNotifier": None,
                 }
             },
             dispatch=Mock(),
