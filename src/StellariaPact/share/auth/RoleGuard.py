@@ -38,9 +38,12 @@ class RoleGuard:
         # 从配置中查找需要的身份组 ID
         required_role_ids = set()
         for key in required_role_keys:
+            if key not in config_roles:
+                logger.warning(f"权限检查失败：在 config.json 中未找到身份组键 '{key}'")
+                continue
             role_id = config_roles.get(key)
             if not role_id:
-                logger.warning(f"权限检查失败：在 config.json 中未找到身份组键 '{key}'")
+                # 键存在但值为空，表示该身份组未启用，静默跳过
                 continue
             required_role_ids.add(int(role_id))
 
