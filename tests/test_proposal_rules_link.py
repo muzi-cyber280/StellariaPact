@@ -18,11 +18,11 @@ from StellariaPact.share.enums import IntakeStatus, ProposalStatus
 from StellariaPact.share.ProposalContentFormatter import ProposalContentFormatter
 
 RULES_SUFFIX = (
-    "\n\n[提案规则](https://discord.com/channels/1134557553011998840/1554736946780049450)"
+    "\n\n[🏛️｜提案区议事规则](https://discord.com/channels/1134557553011998840/1554736946780049450)"
 )
 
 CUSTOM_RULES_URL = "https://example.com/proposal-rules"
-CUSTOM_RULES_SUFFIX = f"\n\n[提案规则]({CUSTOM_RULES_URL})"
+CUSTOM_RULES_SUFFIX = f"\n\n[🏛️｜提案区议事规则]({CUSTOM_RULES_URL})"
 
 
 class ProposalRulesLinkLengthTests(unittest.TestCase):
@@ -53,7 +53,7 @@ class ProposalRulesLinkLengthTests(unittest.TestCase):
     def test_custom_url_length_determines_remaining_budget(self):
         for url in (CUSTOM_RULES_URL, CUSTOM_RULES_URL + "/details/" + "a" * 100):
             with self.subTest(url=url):
-                suffix = f"\n\n[提案规则]({url})"
+                suffix = f"\n\n[🏛️｜提案区议事规则]({url})"
                 content = "文" * (2000 - len(suffix))
                 result = ProposalContentFormatter.append_proposal_rules_link(
                     content, rules_url=url
@@ -131,9 +131,9 @@ class ProposalRulesLinkFlowTests(unittest.IsolatedAsyncioTestCase):
         async with AsyncSession(self.engine) as session:
             proposal = (await session.exec(select(Proposal))).one()
             intake = (await session.exec(select(ProposalIntake))).one_or_none()
-            self.assertNotIn("[提案规则](", proposal.content)
+            self.assertNotIn("[🏛️｜提案区议事规则](", proposal.content)
             if intake:
-                self.assertNotIn("[提案规则](", intake.reason)
+                self.assertNotIn("[🏛️｜提案区议事规则](", intake.reason)
 
     async def create_discussion(self, *, legacy=False, long=False, is_special=False):
         intake_id = await self.seed_intake(

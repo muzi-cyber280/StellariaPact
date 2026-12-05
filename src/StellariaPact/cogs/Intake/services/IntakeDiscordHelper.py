@@ -13,7 +13,10 @@ from StellariaPact.cogs.Moderation.views.ModerationEmbedBuilder import Moderatio
 from StellariaPact.dto.ProposalIntakeDto import ProposalIntakeDto
 from StellariaPact.share import DiscordUtils
 from StellariaPact.share.enums import IntakeStatus
-from StellariaPact.share.ProposalContentFormatter import ProposalContentFormatter
+from StellariaPact.share.ProposalContentFormatter import (
+    DEFAULT_PROPOSAL_RULES_URL,
+    ProposalContentFormatter,
+)
 from StellariaPact.share.UnitOfWork import UnitOfWork
 
 if TYPE_CHECKING:
@@ -275,9 +278,10 @@ class IntakeDiscordHelper:
     # 讨论帖参与准则
     # -------------------------
 
-    @staticmethod
-    async def post_discussion_rules(thread: discord.Thread) -> None:
+    async def post_discussion_rules(self, thread: discord.Thread) -> None:
         """在讨论帖发送参与准则作为第二条消息。"""
+        # 与首楼「提案规则」共用同一配置，未配置时回落到默认地址
+        rules_url = self.bot.config.get("proposal_rules_url") or DEFAULT_PROPOSAL_RULES_URL
         rules = (
             "📌 **提案区参与准则（简要版）**\n"
             "💡 请各位成员理性讨论，共同维护良好氛围。\n\n"
@@ -298,7 +302,7 @@ class IntakeDiscordHelper:
             "⚖️ **违规处理**\n"
             "处理措施：包括但不限于口头警告、删除消息、临时/长时禁言或踢出提案并剥夺投票权等。多次违规将加重处理。\n"
             "管理规范：管理人员遵循身份唯一原则。参与讨论的管理人员不具备该提案的管理权，严禁利用职权打压异见。\n\n"
-            "📖 详细规则请点击：📜｜社区制度。\n\n"
+            f"📖 详细规则请点击：[🏛️｜提案区议事规则]({rules_url})。\n\n"
             "*(本提醒由机器人自动发送，若发现违规请直接 @提案委员处理)*"
         )
         try:
