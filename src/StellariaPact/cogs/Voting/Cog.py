@@ -269,7 +269,7 @@ class Voting(commands.Cog):
 
     @vote_panel_group.command(
         name="刷新面板",
-        description="[提案组+管理组] 重绘所有进行中投票的面板",
+        description="[提案组+管理组] 仅重绘进行中投票的面板",
     )
     @app_commands.guild_only()
     @RoleGuard.requireRoles("stewards", "councilModerator", "executionAuditor")
@@ -295,7 +295,7 @@ class Voting(commands.Cog):
             except Exception:
                 logger.exception("刷新投票面板失败 message_id=%s", message_id)
         await interaction.followup.send(
-            f"已刷新 {len(message_ids)} 个投票面板。", ephemeral=True
+            f"已刷新 {len(message_ids)} 个进行中的投票面板（已结束的不处理）。", ephemeral=True
         )
 
     async def _ensure_proposal_exists(self, thread: discord.Thread) -> "ProposalDto | None":
