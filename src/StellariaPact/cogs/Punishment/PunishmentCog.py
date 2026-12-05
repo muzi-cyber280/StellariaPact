@@ -863,10 +863,12 @@ class PunishmentCog(
         target_user = await self._resolve_message_target(interaction, message)
         if target_user is None or not await self._validate_context(interaction, target_user):
             return
-        # 读取历史快照并计算本次档位，弹窗只展示快照
+        # 读取历史快照并计算本次档位，弹窗展示全部记录
         history = await self.logic.get_thread_history(
             QueryThreadPunishmentQo(
-                thread_id=interaction.channel.id, target_user_id=target_user.id
+                thread_id=interaction.channel.id,
+                target_user_id=target_user.id,
+                record_limit=None,
             )
         )
         tier = self.logic.describe_cumulative_tier(history.cumulative_count)

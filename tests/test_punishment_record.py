@@ -103,8 +103,8 @@ class PunishmentRecordTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(isinstance(item, discord.ui.TextDisplay) for item in modal.children))
         # 详情行包含投票资格与消息链接的渲染结果
         detail_display = cast(discord.ui.TextDisplay, modal.children[1])
-        self.assertIn("剥夺投票资格", detail_display.content)
-        self.assertIn("查看违规消息", detail_display.content)
+        self.assertIn("投票权 ❌", detail_display.content)
+        self.assertIn("[原消息]", detail_display.content)
 
     async def test_publicity_location_is_saved_and_preferred_by_history(self) -> None:
         """验证正式公示位置可持久化，历史记录优先跳转正式面板。"""
@@ -144,9 +144,9 @@ class PunishmentRecordTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         detail_display = cast(discord.ui.TextDisplay, modal.children[1])
-        self.assertIn("查看处罚公示", detail_display.content)
+        self.assertIn("[公示]", detail_display.content)
         self.assertIn("https://discord.com/channels/1/99/200", detail_display.content)
-        self.assertNotIn("查看违规消息", detail_display.content)
+        self.assertNotIn("[原消息]", detail_display.content)
 
     async def test_empty_modal_has_summary_only(self) -> None:
         """验证无处罚记录时模态框仅展示摘要信息，不含详情条目。"""

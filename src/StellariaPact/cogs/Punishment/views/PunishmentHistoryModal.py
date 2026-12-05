@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import discord
 
-from ..constants import format_thread_mute
+from ..constants import PERMANENT_THREAD_MUTE
 from ..dto import PunishmentRecordDto, ThreadPunishmentHistoryDto
 
 
@@ -46,19 +46,32 @@ class PunishmentHistoryModal(discord.ui.Modal):
 
     @staticmethod
     def format_record(index: int, record: PunishmentRecordDto) -> str:
-        """将单条处罚记录格式化为带序号、时间戳与处理结果的 Markdown 文本。"""
+        """把单条处罚记录格式化成紧凑的 Markdown 文本。"""
         # 将创建时间转换为 Unix 时间戳供 Discord 时间戳渲染
         created_timestamp = int(record.created_at.timestamp())
-        # 投票权与禁言状态的可读描述
-        voting = "保留投票资格" if record.voting_allowed else "剥夺投票资格"
-        mute = format_thread_mute(record.mute_end_time)
+        # 投票权与禁言状态的精简描述
+        voting = "投票权 ✅" if record.voting_allowed else "投票权 ❌"
+        # 记录只存截止时间，用创建时间差还原实际禁言分钟数
+        if record.mute_end_time is None:
+            mute = "未禁言"
+        elif record.mute_end_time == PERMANENT_THREAD_MUTE:
+            mute = "永久禁言"
+        else:
+            minutes = max(
+                0, round((record.mute_end_time - record.created_at).total_seconds() / 60)
+            )
+            mute = f"禁言 {minutes} 分钟"
 
         # 转义原因中的 Markdown 字符，防止格式注入
         reason = discord.utils.escape_markdown(record.reason[:200])
         if len(record.reason) > 200:
             reason += "…"
-        state = "已解除" if record.lifted_at is not None else "未登记解除"
-        counted = "计入累计" if record.counts_toward_cumulative else "不计入累计"
+        state = "已解除" if record.lifted_at is not None else "生效中"
+        # 计次记录在状态行直接标注，弹窗和查询历史共用同一份文案
+        if record.counts_toward_cumulative:
+            counted = "🔸 计次" if record.lifted_at is None else "⚪ 计次已解除"
+        else:
+            counted = "不计次"
         # 新记录优先跳转正式处罚面板，旧记录和降级记录回退到违规消息。
         if (
             record.publicity_guild_id is not None
@@ -69,21 +82,21 @@ class PunishmentHistoryModal(discord.ui.Modal):
                 f"https://discord.com/channels/{record.publicity_guild_id}/"
                 f"{record.publicity_channel_id}/{record.publicity_message_id}"
             )
-            message_link = f"[查看处罚公示]({publicity_url})"
+            message_link = f"[公示]({publicity_url})"
         elif record.source_publicity_message_id is not None:
             message_link = (
-                f"[查看处罚公示](https://discord.com/channels/{record.guild_id}/"
+                f"[公示](https://discord.com/channels/{record.guild_id}/"
                 f"{record.thread_id}/{record.source_publicity_message_id})"
             )
         elif record.source_message_url:
-            message_link = f"[查看违规消息]({record.source_message_url})"
+            message_link = f"[原消息]({record.source_message_url})"
         else:
-            message_link = "处罚公示链接不可用"
+            message_link = "无公示链接"
         return (
-            f"### {index}. <t:{created_timestamp}:F>\n"
-            f"**原因：** {reason}\n"
-            f"**处理：** {voting}；{mute}\n"
-            f"**记录状态：** {state}；{counted}\n"
+            f"**{index}.** <t:{created_timestamp}:F>\n"
+            f"原因：{reason}\n"
+            f"处理：{mute} · {voting}\n"
+            f"状态：{state} · {counted}\n"
             f"{message_link}"
         )
 

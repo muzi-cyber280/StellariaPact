@@ -112,7 +112,7 @@ class PunishmentRecordRepository:
         *,
         thread_id: int,
         target_user_id: int,
-        limit: int = 3,
+        limit: int | None = 3,
     ) -> tuple[int, list[PunishmentRecord]]:
         """查询指定帖子中某用户的处罚总数与最近若干条记录。"""
         # 按帖子与用户过滤，一次查询同时获取总数和详情
@@ -126,13 +126,15 @@ class PunishmentRecordRepository:
         )
         total = count_result.one()
 
-        # 详情查询：按创建时间与主键倒序，取最近若干条
-        records_result = await self.session.exec(
+        # 详情查询：按创建时间与主键倒序，取最近若干条，limit 为空时全部返回
+        statement = (
             select(PunishmentRecord)
             .where(*filters)
             .order_by(PunishmentRecord.created_at.desc(), PunishmentRecord.id.desc())  # type: ignore
-            .limit(limit)
         )
+        if limit is not None:
+            statement = statement.limit(limit)
+        records_result = await self.session.exec(statement)
         return total, list(records_result.all())
 
     async def set_publicity_message(

@@ -111,7 +111,9 @@ async def test_message_punishment_commands_use_resolved_real_user() -> None:
         assert history_modal.children[0].content.startswith(f"👤 用户：{real_user.mention}")
 
     assert cog._resolve_message_target.await_count == 2
-    repository.get_summary.assert_awaited_with(thread_id=100, target_user_id=600)
+    repository.get_summary.assert_awaited_with(
+        thread_id=100, target_user_id=600, limit=3
+    )
 
 
 @pytest.mark.asyncio

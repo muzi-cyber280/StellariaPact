@@ -16,3 +16,6 @@ class QueryThreadPunishmentQo:
 
     selected_record_id: int | None = None
     """右键处罚面板时选中的记录 ID，普通用户消息不传。"""
+
+    record_limit: int | None = 3
+    """历史记录返回条数，None 表示返回全部记录。"""

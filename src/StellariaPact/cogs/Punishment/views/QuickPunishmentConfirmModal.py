@@ -54,17 +54,21 @@ class QuickPunishmentConfirmModal(discord.ui.Modal):
 
     @staticmethod
     def build_summary(history: ThreadPunishmentHistoryDto, tier: PunishmentTierDto) -> str:
-        """把累计次数、本次档位和最近记录拼成弹窗说明。"""
+        """把累计次数、本次档位和全部记录拼成弹窗说明。"""
         lines = [
-            f"该用户在本帖已累计 **{history.cumulative_count} 次**。",
+            f"该用户在本帖已累计 **{history.cumulative_count} 次**，"
+            f"共 {history.total} 条处罚记录。",
             f"本次为**{tier.label}**。",
         ]
         if history.records:
             lines.append("")
-            lines.append("最近记录：")
+            lines.append("以下按时间从新到旧列出全部记录（🔸 计次、⚪ 计次已解除）：")
             for index, record in enumerate(history.records, start=1):
                 lines.append(PunishmentHistoryModal.format_record(index, record))
-        return "\n".join(lines)[:3500]
+        summary = "\n".join(lines)
+        if len(summary) > 3500:
+            summary = summary[:3400] + "\n…（记录过多，后面的明细已省略）"
+        return summary
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         """解析人工输入，累计处罚改 0 分钟时再确认一次。"""

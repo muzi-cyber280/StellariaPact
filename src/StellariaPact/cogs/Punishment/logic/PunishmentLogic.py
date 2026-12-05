@@ -54,7 +54,9 @@ class PunishmentLogic:
 
             # 仓储按帖子和用户一次性取得最近记录，不逐条追加数据库查询。
             total, records = await uow.punishment_record.get_summary(
-                thread_id=qo.thread_id, target_user_id=qo.target_user_id
+                thread_id=qo.thread_id,
+                target_user_id=qo.target_user_id,
+                limit=qo.record_limit,
             )
             count = await uow.punishment_record.get_cumulative_count(
                 thread_id=qo.thread_id, target_user_id=qo.target_user_id
