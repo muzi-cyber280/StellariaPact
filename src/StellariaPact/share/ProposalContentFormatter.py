@@ -8,14 +8,23 @@ if TYPE_CHECKING:
 
 DEFAULT_PROPOSAL_RULES_URL = "https://discord.com/channels/1134557553011998840/1554736946780049450"
 
+# 掩码链接的标题不能带 emoji，否则客户端不解析，只保留纯中文
+RULES_LINK_TITLE = "提案区议事规则"
+
 
 class ProposalContentFormatter:
     """提案内容文本格式化工具，统一讨论帖和审核帖的文本模板。"""
 
     @staticmethod
+    def build_rules_link(rules_url: str | None = None) -> str:
+        """生成规则入口，未配置时使用默认地址。"""
+        url = rules_url or DEFAULT_PROPOSAL_RULES_URL
+        return f"🏛️｜[{RULES_LINK_TITLE}]({url})"
+
+    @staticmethod
     def append_proposal_rules_link(content: str, *, rules_url: str | None = None) -> str:
         """首楼有足够空间时追加配置的规则链接，未配置时使用默认地址。"""
-        suffix = f"\n\n[提案规则]({rules_url or DEFAULT_PROPOSAL_RULES_URL})"
+        suffix = "\n\n" + ProposalContentFormatter.build_rules_link(rules_url)
         if len(content) + len(suffix) <= 2000:
             return content + suffix
         return content
