@@ -725,13 +725,16 @@ class VotingLogic:
                     raise ValueError("你尚未支持过该异议。")
 
                 if parties.get("发起人") == user_id:
-                    raise ValueError("你是异议发起人，无法撤回支持。")
-
-                # 移除支持者
-                session = await uow.confirmation_session.remove_objection_supporter(
-                    session, user_id
-                )
-                is_completed = False
+                    # 发起人撤回即视为撤销异议，释放该面板的附议名额
+                    session = await uow.confirmation_session.cancel_objection_support(session)
+                    session.canceler_id = user_id
+                    is_completed = False
+                else:
+                    # 移除支持者
+                    session = await uow.confirmation_session.remove_objection_supporter(
+                        session, user_id
+                    )
+                    is_completed = False
 
             # 转换为 DTO 返回
             session_dto = ConfirmationSessionDto.model_validate(session)

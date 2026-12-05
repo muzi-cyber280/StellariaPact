@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import discord
@@ -34,7 +34,7 @@ from StellariaPact.share import (
     safeDefer,
 )
 from StellariaPact.share.auth.RoleGuard import RoleGuard
-from StellariaPact.share.enums import ProposalStatus
+from StellariaPact.share.enums import ConfirmationStatus, ProposalStatus
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +333,26 @@ class InnerEventListener(commands.Cog):
                         ephemeral=True
                     )
                     return
+
+                # 同一面板只保留一条待附议异议，过期记录先作废再放行
+                async with UnitOfWork(self.bot.db_handler) as uow:
+                    pending = await uow.confirmation_session.get_pending_objection_support_session(
+                        message_id
+                    )
+                    if pending is not None:
+                        expired = (
+                            datetime.now(timezone.utc) - pending.created_at
+                        ) > timedelta(days=3)
+                        if not expired:
+                            await interaction.followup.send(
+                                "❌ 本帖已有一条异议正在征集附议，暂时不能创建新的异议。\n"
+                                "请先凑齐 3 人支持或撤销异议。",
+                                ephemeral=True,
+                            )
+                            return
+                        pending.status = ConfirmationStatus.CANCELED
+                        uow.session.add(pending)
+                        await uow.commit()
 
                 async with UnitOfWork(self.bot.db_handler) as uow:
                     # 写入 ConfirmationSession
@@ -686,10 +706,15 @@ class InnerEventListener(commands.Cog):
                 else:
                     await interaction.followup.send("✅ 已撤回支持。", ephemeral=True)
             elif session_dto.status == 2:
-                await interaction.followup.send(
-                    "❌ 该异议已超过 3 天未收集齐支持，已自动失效。",
-                    ephemeral=True
-                )
+                if session_dto.canceler_id == interaction.user.id:
+                    await interaction.followup.send(
+                        "✅ 已撤销该异议，可以重新创建。", ephemeral=True
+                    )
+                else:
+                    await interaction.followup.send(
+                        "❌ 该异议已超过 3 天未收集齐支持，已自动失效。",
+                        ephemeral=True,
+                    )
 
             # 如果凑齐 3 人触发了完成，则派发状态变更与 UI 更新事件
             if is_completed:

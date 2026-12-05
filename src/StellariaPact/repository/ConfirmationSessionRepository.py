@@ -73,6 +73,19 @@ class ConfirmationSessionRepository:
         result = await self.session.exec(statement)
         return result.one_or_none()
 
+    async def get_pending_objection_support_session(
+        self, target_message_id: int
+    ) -> Optional[ConfirmationSession]:
+        """
+        获取指定投票面板上仍在征集附议的异议会话。
+        """
+        statement = select(ConfirmationSession).where(
+            ConfirmationSession.context == "objection_support",  # type: ignore[arg-type]
+            ConfirmationSession.target_id == target_message_id,  # type: ignore[arg-type]
+            ConfirmationSession.status == ConfirmationStatus.PENDING,  # type: ignore[arg-type]
+        )
+        return (await self.session.exec(statement)).one_or_none()
+
     async def lock_pending_rediscuss_session(self, session_id: int) -> ConfirmationSession | None:
         """先取得写锁，再读取同一重新讨论请求，串行处理多个面板的答复。"""
         statement = (

@@ -382,7 +382,8 @@ class VoteEmbedBuilder:
         parties = session_dto.confirmed_parties or {}
 
         if session_dto.status == 2:
-            title = "❌ 异议创建失败"
+            # 发起人主动撤销与 3 天过期都记为已取消，标题区分开
+            title = "❌ 异议已撤销" if session_dto.canceler_id else "❌ 异议创建失败"
             color = discord.Color.red()
         elif session_dto.status == 1:
             title = "✅ 异议已正式创建"
